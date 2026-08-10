@@ -109,6 +109,10 @@ curl "http://127.0.0.1:8000/events?limit=20"
 
 상태 조회인 `GET /status`는 데이터를 변경하지 않으며, 사건 생성은 이 엔드포인트에서만 수행합니다.
 
+### `GET /incidents`
+
+사건을 최근 갱신 순으로 반환합니다. `status=OPEN`, `status=RESOLVED_SAFE`, `status=ESCALATED` 쿼리로 필터링할 수 있습니다.
+
 ### `GET /incidents/{incident_id}`
 
 안전 확인 사건의 현재 상태를 반환합니다.
@@ -135,6 +139,28 @@ curl "http://127.0.0.1:8000/events?limit=20"
 - `SAFE` 응답은 사건을 `RESOLVED_SAFE`로 종료합니다.
 - `HELP_NEEDED`와 `NO_RESPONSE`는 사건을 `ESCALATED`로 전환합니다.
 - 이미 종료된 사건에 다시 응답하면 `409 Conflict`를 반환합니다.
+
+### `POST /incidents/{incident_id}/speaker-checks`
+
+AI 스피커 확인 결과를 기록하고 다음 조치를 결정합니다.
+
+```json
+{
+  "response_type": "NO_RESPONSE",
+  "attempt": 1
+}
+```
+
+- `SAFE`: 사건을 `RESOLVED_SAFE`로 종료하고 외부 알림을 만들지 않습니다.
+- `NO_RESPONSE`, `attempt: 1`: 사건을 `OPEN`으로 유지하고 2차 확인으로 진행합니다.
+- `NO_RESPONSE`, `attempt: 2`: 사건을 `ESCALATED`로 바꾸고 보호자 SMS와 사회복지사 앱 알림 기록을 만듭니다.
+- `HELP_NEEDED`: 즉시 `ESCALATED`로 바꾸고 같은 알림 기록을 만듭니다.
+
+알림은 포트폴리오용 SQLite 로그이며 실제 문자나 앱 푸시를 전송하지 않습니다.
+
+### `GET /incidents/{incident_id}/activity`
+
+사건의 기본 정보와 시간순 AI 스피커·담당자 응답, 알림 로그를 함께 반환합니다. 대시보드의 사건 타임라인에 사용할 수 있습니다.
 
 ## 데이터 저장
 

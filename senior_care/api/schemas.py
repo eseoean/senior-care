@@ -114,6 +114,66 @@ class IncidentResponseRead(BaseModel):
     incident_status: IncidentStatus
 
 
+class IncidentResponseHistoryRead(BaseModel):
+    response_id: int
+    incident_id: str
+    responder_type: ResponderType
+    response_type: ResponseType
+    note: Optional[str]
+    responded_at: datetime
+
+
+class SpeakerCheckCreate(BaseModel):
+    response_type: ResponseType
+    attempt: int = Field(ge=1, le=2)
+    responded_at: Optional[datetime] = None
+
+    _validate_responded_at = field_validator("responded_at")(_require_optional_timezone)
+
+
+class NotificationChannel(str, Enum):
+    SMS = "SMS"
+    PUSH = "PUSH"
+
+
+class NotificationRecipient(str, Enum):
+    GUARDIAN = "GUARDIAN"
+    SOCIAL_WORKER = "SOCIAL_WORKER"
+
+
+class NotificationStatus(str, Enum):
+    SENT = "SENT"
+    DELIVERED = "DELIVERED"
+
+
+class NotificationRead(BaseModel):
+    notification_id: str
+    incident_id: str
+    channel: NotificationChannel
+    recipient_type: NotificationRecipient
+    status: NotificationStatus
+    message: str
+    created_at: datetime
+
+
+class SpeakerCheckRead(BaseModel):
+    incident: IncidentRead
+    response: IncidentResponseRead
+    notifications: List[NotificationRead]
+    next_action: str
+
+
+class IncidentListRead(BaseModel):
+    incidents: List[IncidentRead]
+    count: int
+
+
+class IncidentActivityRead(BaseModel):
+    incident: IncidentRead
+    responses: List[IncidentResponseHistoryRead]
+    notifications: List[NotificationRead]
+
+
 class ResidentEventsRead(BaseModel):
     resident_id: str
     events: List[EventRead]

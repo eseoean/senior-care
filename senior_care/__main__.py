@@ -8,6 +8,7 @@ from typing import Sequence
 
 from .risk import assess_risk
 from .simulator import Scenario, generate_scenario
+from .streamer import stream_events
 
 
 DEFAULT_NOW = datetime(2026, 8, 10, 12, 0, tzinfo=timezone(timedelta(hours=9)))
@@ -27,7 +28,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     simulate_parser.add_argument("--now", type=datetime.fromisoformat, default=DEFAULT_NOW)
     simulate_parser.add_argument("--output", type=Path)
 
+    stream_parser = subparsers.add_parser(
+        "stream", help="가상 이벤트를 실행 중인 API에 실시간 전송합니다."
+    )
+    stream_parser.add_argument(
+        "--scenario",
+        choices=[scenario.value for scenario in Scenario],
+        default=Scenario.NORMAL.value,
+    )
+    stream_parser.add_argument("--api-url", default="http://127.0.0.1:8000")
+    stream_parser.add_argument("--resident-id", default="resident-001")
+    stream_parser.add_argument("--count", type=int, default=12)
+    stream_parser.add_argument("--interval", type=float, default=1.0)
+
     args = parser.parse_args(argv)
+    if args.command == "stream":
+        if args.count < 1 or args.interval < 0:
+            parser.error("--count는 1 이상, --interval은 0 이상이어야 합니다.")
+        events = stream_events(
+            args.api_url,
+            Scenario(args.scenario),
+            count=args.count,
+            interval=args.interval,
+            resident_id=args.resident_id,
+        )
+        print(
+            json.dumps(
+                {
+                    "scenario": args.scenario,
+                    "api_url": args.api_url,
+                    "sent_count": len(events),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
     scenario = Scenario(args.scenario)
     events = generate_scenario(scenario, args.now, seed=args.seed)
     away_until = args.now + timedelta(hours=3) if scenario is Scenario.AWAY else None

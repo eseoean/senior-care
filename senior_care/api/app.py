@@ -20,10 +20,14 @@ from .schemas import (
     EventCreate,
     EventRead,
     IncidentRead,
+    IncidentActivityRead,
+    IncidentListRead,
     IncidentResponseCreate,
     IncidentResponseRead,
     LiveEventsRead,
     ResidentEventsRead,
+    SpeakerCheckCreate,
+    SpeakerCheckRead,
     StatusRead,
 )
 
@@ -164,6 +168,34 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
             raise HTTPException(status_code=404, detail="incident not found")
         return IncidentRead(**incident)
 
+    @application.get("/incidents", response_model=IncidentListRead)
+    def incident_list(
+        request: Request,
+        status_filter: Optional[str] = Query(default=None, alias="status"),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> IncidentListRead:
+        if status_filter not in {None, "OPEN", "RESOLVED_SAFE", "ESCALATED"}:
+            raise HTTPException(status_code=422, detail="invalid incident status")
+        incidents = [
+            IncidentRead(**row)
+            for row in _repository(request).list_incidents(status_filter, limit)
+        ]
+        return IncidentListRead(incidents=incidents, count=len(incidents))
+
+    @application.get(
+        "/incidents/{incident_id}/activity", response_model=IncidentActivityRead
+    )
+    def incident_activity(incident_id: str, request: Request) -> IncidentActivityRead:
+        repository = _repository(request)
+        incident = repository.get_incident(incident_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail="incident not found")
+        return IncidentActivityRead(
+            incident=IncidentRead(**incident),
+            responses=repository.list_incident_responses(incident_id),
+            notifications=repository.list_notifications(incident_id),
+        )
+
     @application.post(
         "/incidents/{incident_id}/responses",
         response_model=IncidentResponseRead,
@@ -187,6 +219,58 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
             responded_at=payload.responded_at or _now(),
         )
         return IncidentResponseRead(**result)
+
+    @application.post(
+        "/incidents/{incident_id}/speaker-checks",
+        response_model=SpeakerCheckRead,
+    )
+    def run_speaker_check(
+        incident_id: str,
+        payload: SpeakerCheckCreate,
+        request: Request,
+    ) -> SpeakerCheckRead:
+        repository = _repository(request)
+        incident = repository.get_incident(incident_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail="incident not found")
+        if incident["status"] != "OPEN":
+            raise HTTPException(status_code=409, detail="incident is already closed")
+
+        responded_at = payload.responded_at or _now()
+        should_escalate = (
+            payload.response_type.value == "HELP_NEEDED"
+            or payload.response_type.value == "NO_RESPONSE" and payload.attempt == 2
+        )
+        if payload.response_type.value == "SAFE":
+            incident_status = "RESOLVED_SAFE"
+            next_action = "안전 확인 완료"
+        elif should_escalate:
+            incident_status = "ESCALATED"
+            next_action = "보호자와 지역 담당자에게 알림 전송"
+        else:
+            incident_status = "OPEN"
+            next_action = "AI 스피커 2차 확인"
+
+        response = repository.add_incident_response(
+            incident_id=incident_id,
+            responder_type="RESIDENT",
+            response_type=payload.response_type.value,
+            note=f"AI 스피커 {payload.attempt}차 확인",
+            responded_at=responded_at,
+            incident_status=incident_status,
+        )
+        notifications = []
+        if should_escalate:
+            notifications = _create_escalation_notifications(
+                repository, incident_id, responded_at
+            )
+        updated = repository.get_incident(incident_id)
+        return SpeakerCheckRead(
+            incident=IncidentRead(**updated),
+            response=IncidentResponseRead(**response),
+            notifications=notifications,
+            next_action=next_action,
+        )
 
     return application
 
@@ -233,6 +317,25 @@ def _evaluation_time(value: Optional[datetime]) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise HTTPException(status_code=422, detail="timezone offset is required for 'at'")
     return value
+
+
+def _create_escalation_notifications(
+    repository: SQLiteRepository, incident_id: str, created_at: datetime
+) -> list[dict]:
+    message = "생활 신호와 AI 스피커 응답이 확인되지 않았습니다. 안전 확인이 필요합니다."
+    return [
+        repository.create_notification(
+            incident_id, "SMS", "GUARDIAN", "SENT", message, created_at
+        ),
+        repository.create_notification(
+            incident_id,
+            "PUSH",
+            "SOCIAL_WORKER",
+            "SENT",
+            message,
+            created_at,
+        ),
+    ]
 
 
 app = create_app()

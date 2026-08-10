@@ -224,6 +224,15 @@ const initialLiveEvents: LiveEvent[] = [
 
 const initialSignalHistory = [36, 48, 42, 56, 62, 51, 44, 70, 58, 64, 76, 68, 82, 73, 88, 79, 92, 84];
 
+const workflowSteps = [
+  { label: "무신호 감지", detail: "생활 신호 4시간 초과", channel: "판정 엔진" },
+  { label: "AI 스피커 1차 확인", detail: "응답 대기 후 재확인", channel: "음성" },
+  { label: "AI 스피커 2차 확인", detail: "미응답으로 승계", channel: "음성" },
+  { label: "보호자·담당자 알림", detail: "가상 SMS · 앱 알림 기록", channel: "알림" },
+  { label: "사회복지사 업무 수락", detail: "서지현 담당자 배정", channel: "업무" },
+  { label: "안전 확인 완료", detail: "처리 이력 보존", channel: "완료" },
+];
+
 export default function Home() {
   const [filter, setFilter] = useState("all");
   const [selectedId, setSelectedId] = useState(residents[0].id);
@@ -234,6 +243,8 @@ export default function Home() {
   const [signalHistory, setSignalHistory] = useState(initialSignalHistory);
   const [receivedCount, setReceivedCount] = useState(37);
   const [lastUpdate, setLastUpdate] = useState("12:20:18");
+  const [workflowStage, setWorkflowStage] = useState(0);
+  const [workflowNote, setWorkflowNote] = useState("무신호 기준을 넘어 안전 확인 사건이 생성되었습니다.");
   const eventSequence = useRef(0);
   const lastApiReceivedAt = useRef<string | null>(null);
   const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
@@ -339,6 +350,29 @@ export default function Home() {
     if (!isAcknowledged) {
       setAcknowledged((current) => [...current, selected.id]);
     }
+  }
+
+  function advanceWorkflow() {
+    const nextStage = Math.min(workflowStage + 1, workflowSteps.length - 1);
+    setWorkflowStage(nextStage);
+    const notes = [
+      "AI 스피커로 첫 번째 안전 확인 질문을 보냈습니다.",
+      "1차 미응답을 기록하고 두 번째 확인을 시작했습니다.",
+      "2차 미응답으로 보호자 SMS와 사회복지사 앱 알림을 기록했습니다.",
+      "서지현 사회복지사가 현장 확인 업무를 수락했습니다.",
+      "전화로 안전을 확인해 사건을 완료했습니다.",
+    ];
+    setWorkflowNote(notes[workflowStage] ?? notes[notes.length - 1]);
+  }
+
+  function resolveSafe() {
+    setWorkflowStage(workflowSteps.length - 1);
+    setWorkflowNote("AI 스피커 응답으로 안전이 확인되어 외부 알림 없이 사건을 종료했습니다.");
+  }
+
+  function resetWorkflow() {
+    setWorkflowStage(0);
+    setWorkflowNote("무신호 기준을 넘어 안전 확인 사건이 생성되었습니다.");
   }
 
   return (
@@ -513,6 +547,71 @@ export default function Home() {
           </div>
         </section>
 
+        <section className="workflow-panel panel" id="incidents" aria-label="안전 확인 워크플로 시뮬레이션">
+          <div className="workflow-heading">
+            <div>
+              <span className="eyebrow">End-to-end safety workflow</span>
+              <h2>안전 확인 사건 시뮬레이션</h2>
+              <p>실제 문자는 보내지 않고, 포트폴리오 시연을 위한 알림 이력만 생성합니다.</p>
+            </div>
+            <span className={`workflow-status stage-${workflowStage}`}>
+              {workflowStage === 5 ? "처리 완료" : workflowStage >= 3 ? "담당자 승계" : "자동 확인 중"}
+            </span>
+          </div>
+
+          <div className="workflow-layout">
+            <ol className="workflow-track">
+              {workflowSteps.map((step, index) => (
+                <li
+                  key={step.label}
+                  className={index < workflowStage ? "done" : index === workflowStage ? "current" : "pending"}
+                >
+                  <span className="workflow-index">{index < workflowStage ? "✓" : index + 1}</span>
+                  <div>
+                    <strong>{step.label}</strong>
+                    <p>{step.detail}</p>
+                  </div>
+                  <span className="workflow-channel">{step.channel}</span>
+                </li>
+              ))}
+            </ol>
+
+            <aside className="workflow-console">
+              <div className="console-topline">
+                <span>사건 INC-DEMO-001</span>
+                <time>{lastUpdate}</time>
+              </div>
+              <div className="console-person">
+                <span className="detail-avatar">김</span>
+                <div><strong>김영자 님</strong><p>성북구 길음동 · 센서 통신 정상</p></div>
+              </div>
+              <div className="console-log" aria-live="polite">
+                <span>현재 처리 결과</span>
+                <strong>{workflowSteps[workflowStage].label}</strong>
+                <p>{workflowNote}</p>
+              </div>
+              {workflowStage === 3 && (
+                <div className="notification-preview">
+                  <span><b>SMS</b> 보호자 · 전송 기록</span>
+                  <span><b>PUSH</b> 사회복지사 · 전송 기록</span>
+                </div>
+              )}
+              <div className="workflow-actions">
+                {workflowStage < workflowSteps.length - 1 ? (
+                  <button className="button primary workflow-next" onClick={advanceWorkflow}>
+                    {workflowStage === 0 ? "1차 확인 시작" : workflowStage === 1 ? "1차 미응답" : workflowStage === 2 ? "2차 미응답·승계" : workflowStage === 3 ? "업무 수락" : "안전 확인 완료"}
+                  </button>
+                ) : (
+                  <button className="button primary workflow-next" onClick={resetWorkflow}>다시 시연하기</button>
+                )}
+                {workflowStage < 3 && (
+                  <button className="button secondary" onClick={resolveSafe}>안전 응답 수신</button>
+                )}
+              </div>
+            </aside>
+          </div>
+        </section>
+
         <section className="content-grid">
           <section className="panel resident-panel" id="residents">
             <div className="panel-heading">
@@ -607,7 +706,7 @@ export default function Home() {
               </div>
             </div>
 
-            <div className="contact-box" id="incidents">
+            <div className="contact-box">
               <span>우선 연락망</span>
               <strong>{selected.contact}</strong>
               <p>{selected.nextAction}</p>
