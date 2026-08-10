@@ -40,6 +40,16 @@ uvicorn senior_care.api.app:app --reload
 
 성공 시 `202 Accepted`를 반환합니다. 네트워크 재시도로 같은 이벤트가 다시 전달되어도 한 번만 저장하며 응답의 `created`가 `false`가 됩니다. 동일한 `event_id`에 서로 다른 내용이 들어오면 `409 Conflict`를 반환합니다.
 
+### `GET /events`
+
+전체 대상자의 이벤트를 수신 시각 역순으로 반환합니다. `after`에 시간대가 포함된 ISO 8601 시각을 전달하면 해당 시각 이후 서버에 수신된 이벤트만 조회할 수 있습니다. 대시보드는 이 엔드포인트를 2초마다 호출해 실시간 피드를 갱신합니다.
+
+```bash
+curl "http://127.0.0.1:8000/events?limit=20"
+```
+
+로컬 대시보드 연결을 위해 `http://localhost:3000`과 `http://127.0.0.1:3000`은 CORS 허용 목록에 포함됩니다. 다른 주소는 서버의 `SENIOR_CARE_CORS_ORIGINS` 환경변수에 쉼표로 구분해 추가할 수 있습니다.
+
 지원 이벤트 종류:
 
 - `REFRIGERATOR_DOOR_OPEN`

@@ -138,6 +138,20 @@ class SQLiteRepository:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def list_recent_events(
+        self, after: Optional[datetime] = None, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM events"
+        parameters: List[Any] = []
+        if after is not None:
+            query += " WHERE received_at > ?"
+            parameters.append(after.isoformat())
+        query += " ORDER BY received_at DESC LIMIT ?"
+        parameters.append(limit)
+        with self._connect() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return [dict(row) for row in rows]
+
     def domain_events(self, resident_id: str) -> List[Event]:
         return [
             Event(

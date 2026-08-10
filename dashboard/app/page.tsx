@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type Status = "긴급 확인" | "확인 필요" | "관찰" | "정상" | "기기 점검";
 
@@ -183,10 +183,60 @@ const filters = [
   { key: "normal", label: "정상" },
 ];
 
+type LiveEvent = {
+  id: string;
+  time: string;
+  residentId: string;
+  resident: string;
+  signal: string;
+  device: string;
+  tone: "normal" | "watch" | "urgent";
+};
+
+type Scenario = "normal" | "watch" | "emergency";
+
+const eventLabels: Record<string, { signal: string; device: string }> = {
+  REFRIGERATOR_DOOR_OPEN: { signal: "냉장고 문 열림", device: "냉장고 센서" },
+  LIGHT_ON: { signal: "전등 켜짐", device: "스마트 스위치" },
+  FRONT_DOOR_OPEN: { signal: "현관문 열림", device: "현관문 센서" },
+  MOTION_DETECTED: { signal: "실내 움직임", device: "움직임 센서" },
+  TV_ON: { signal: "TV 켜짐", device: "스마트 플러그" },
+  GATEWAY_HEARTBEAT: { signal: "게이트웨이 연결", device: "홈 게이트웨이" },
+};
+
+const eventTemplates = [
+  { residentId: "resident-005", signal: "거실 움직임", device: "움직임 센서", tone: "normal" as const },
+  { residentId: "resident-006", signal: "냉장고 문 열림", device: "냉장고 센서", tone: "normal" as const },
+  { residentId: "resident-002", signal: "TV 켜짐", device: "스마트 플러그", tone: "normal" as const },
+  { residentId: "resident-004", signal: "주방 전등 켜짐", device: "스마트 스위치", tone: "normal" as const },
+  { residentId: "resident-003", signal: "게이트웨이 지연", device: "홈 게이트웨이", tone: "watch" as const },
+  { residentId: "resident-002", signal: "활동 기준시간 접근", device: "판정 엔진", tone: "watch" as const },
+  { residentId: "resident-001", signal: "AI 스피커 무응답", device: "AI 스피커", tone: "urgent" as const },
+];
+
+const initialLiveEvents: LiveEvent[] = [
+  { id: "live-1", time: "12:20:18", residentId: "resident-005", resident: "최상철", signal: "거실 움직임", device: "움직임 센서", tone: "normal" },
+  { id: "live-2", time: "12:20:11", residentId: "resident-001", resident: "김영자", signal: "AI 스피커 무응답", device: "AI 스피커", tone: "urgent" },
+  { id: "live-3", time: "12:19:54", residentId: "resident-006", resident: "한미숙", signal: "냉장고 문 열림", device: "냉장고 센서", tone: "normal" },
+  { id: "live-4", time: "12:19:42", residentId: "resident-003", resident: "박순희", signal: "게이트웨이 지연", device: "홈 게이트웨이", tone: "watch" },
+  { id: "live-5", time: "12:19:31", residentId: "resident-004", resident: "정복자", signal: "주방 전등 켜짐", device: "스마트 스위치", tone: "normal" },
+];
+
+const initialSignalHistory = [36, 48, 42, 56, 62, 51, 44, 70, 58, 64, 76, 68, 82, 73, 88, 79, 92, 84];
+
 export default function Home() {
   const [filter, setFilter] = useState("all");
   const [selectedId, setSelectedId] = useState(residents[0].id);
   const [acknowledged, setAcknowledged] = useState<string[]>([]);
+  const [isLive, setIsLive] = useState(true);
+  const [scenario, setScenario] = useState<Scenario>("normal");
+  const [liveEvents, setLiveEvents] = useState<LiveEvent[]>(initialLiveEvents);
+  const [signalHistory, setSignalHistory] = useState(initialSignalHistory);
+  const [receivedCount, setReceivedCount] = useState(37);
+  const [lastUpdate, setLastUpdate] = useState("12:20:18");
+  const eventSequence = useRef(0);
+  const lastApiReceivedAt = useRef<string | null>(null);
+  const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
 
   const filteredResidents = useMemo(() => {
     if (filter === "all") return residents;
@@ -201,6 +251,89 @@ export default function Home() {
   const selected =
     residents.find((resident) => resident.id === selectedId) ?? residents[0];
   const isAcknowledged = acknowledged.includes(selected.id);
+
+  useEffect(() => {
+    if (!isLive) return;
+
+    function addEvent(event: LiveEvent) {
+      setLiveEvents((current) => [event, ...current].slice(0, 7));
+      setSignalHistory((current) => [
+        ...current.slice(1),
+        Math.min(98, 42 + ((eventSequence.current * 17) % 52)),
+      ]);
+      setReceivedCount((current) => current + 1);
+      setLastUpdate(event.time);
+    }
+
+    async function pollApi() {
+      if (!apiBaseUrl) return;
+      const query = new URLSearchParams({ limit: "20" });
+      if (lastApiReceivedAt.current) query.set("after", lastApiReceivedAt.current);
+      try {
+        const response = await fetch(`${apiBaseUrl}/events?${query.toString()}`);
+        if (!response.ok) return;
+        const payload = await response.json() as {
+          events: Array<{
+            event_id: string;
+            resident_id: string;
+            event_type: string;
+            received_at: string;
+          }>;
+        };
+        const ordered = [...payload.events].reverse();
+        ordered.forEach((item) => {
+          const resident = residents.find((entry) => entry.id === item.resident_id);
+          const label = eventLabels[item.event_type] ?? {
+            signal: item.event_type,
+            device: "연결 기기",
+          };
+          const receivedAt = new Date(item.received_at);
+          addEvent({
+            id: item.event_id,
+            time: receivedAt.toLocaleTimeString("ko-KR", { hour12: false }),
+            residentId: item.resident_id,
+            resident: resident?.name ?? item.resident_id,
+            signal: label.signal,
+            device: label.device,
+            tone: "normal",
+          });
+          lastApiReceivedAt.current = item.received_at;
+        });
+      } catch {
+        // API가 연결되지 않으면 마지막 화면을 유지하고 다음 주기에 다시 시도합니다.
+      }
+    }
+
+    function emitVirtualEvent() {
+      const available = eventTemplates.filter((event) => {
+        if (scenario === "normal") return event.tone === "normal";
+        if (scenario === "watch") return event.tone !== "urgent";
+        return true;
+      });
+      const template = available[eventSequence.current % available.length];
+      const resident = residents.find((entry) => entry.id === template.residentId);
+      const now = new Date();
+      eventSequence.current += 1;
+      addEvent({
+        id: `virtual-${now.getTime()}-${eventSequence.current}`,
+        time: now.toLocaleTimeString("ko-KR", { hour12: false }),
+        residentId: template.residentId,
+        resident: resident?.name ?? template.residentId,
+        signal: template.signal,
+        device: template.device,
+        tone: template.tone,
+      });
+    }
+
+    if (apiBaseUrl) {
+      void pollApi();
+      const interval = window.setInterval(() => void pollApi(), 2000);
+      return () => window.clearInterval(interval);
+    }
+
+    const interval = window.setInterval(emitVirtualEvent, 2400);
+    return () => window.clearInterval(interval);
+  }, [apiBaseUrl, isLive, scenario]);
 
   function acknowledgeResident() {
     if (!isAcknowledged) {
@@ -226,12 +359,15 @@ export default function Home() {
           <a className="nav-item" href="#residents">
             <span className="nav-symbol">02</span>대상자 관리
           </a>
+          <a className="nav-item" href="#live-monitor">
+            <span className="nav-symbol">03</span>실시간 신호
+          </a>
           <a className="nav-item" href="#incidents">
-            <span className="nav-symbol">03</span>확인 사건
+            <span className="nav-symbol">04</span>확인 사건
             <span className="nav-count">2</span>
           </a>
           <a className="nav-item" href="#devices">
-            <span className="nav-symbol">04</span>기기 상태
+            <span className="nav-symbol">05</span>기기 상태
           </a>
         </nav>
 
@@ -262,8 +398,10 @@ export default function Home() {
             <p className="intro">오늘도 위험 신호가 있는 대상자부터 확인해 주세요.</p>
           </div>
           <div className="topbar-actions">
-            <span className="live-chip"><i /> 가상 데이터 연결</span>
-            <button className="quiet-button">마지막 갱신 12:20</button>
+            <button className={isLive ? "live-chip" : "live-chip paused"} onClick={() => setIsLive((current) => !current)}>
+              <i /> {apiBaseUrl ? "FastAPI 연결" : "가상 실시간"} · {isLive ? "수신 중" : "일시정지"}
+            </button>
+            <button className="quiet-button">마지막 갱신 {lastUpdate}</button>
           </div>
         </header>
 
@@ -305,6 +443,73 @@ export default function Home() {
               {isAcknowledged ? "담당 수락 완료" : "내가 확인하기"}
             </button>
             <button className="button secondary" onClick={() => setSelectedId("resident-001")}>상세 보기</button>
+          </div>
+        </section>
+
+        <section className="live-monitor panel" id="live-monitor" aria-label="실시간 생활 신호">
+          <div className="live-heading">
+            <div>
+              <span className="eyebrow">Live activity signals</span>
+              <div className="live-title-line">
+                <h2>실시간 생활 신호</h2>
+                <span className={isLive ? "stream-state" : "stream-state paused"}>
+                  <i /> {isLive ? "LIVE" : "PAUSED"}
+                </span>
+              </div>
+              <p>{apiBaseUrl ? "FastAPI 이벤트 저장소를 2초마다 확인합니다." : "가상 센서 이벤트가 2.4초마다 생성됩니다."}</p>
+            </div>
+            <div className="live-controls">
+              {!apiBaseUrl && (
+                <label>
+                  <span>시나리오</span>
+                  <select value={scenario} onChange={(event) => setScenario(event.target.value as Scenario)}>
+                    <option value="normal">일상 생활</option>
+                    <option value="watch">주의 신호 포함</option>
+                    <option value="emergency">긴급 신호 포함</option>
+                  </select>
+                </label>
+              )}
+              <button className="stream-toggle" onClick={() => setIsLive((current) => !current)}>
+                {isLive ? "일시정지" : "수신 재개"}
+              </button>
+            </div>
+          </div>
+
+          <div className="live-grid">
+            <div className="signal-chart-card">
+              <div className="signal-metrics">
+                <div><span>최근 1분 수신</span><strong>{receivedCount}<small>건</small></strong></div>
+                <div><span>온라인 게이트웨이</span><strong>23<small>/ 24</small></strong></div>
+                <div><span>평균 수신 지연</span><strong>0.8<small>초</small></strong></div>
+              </div>
+              <div className="chart-heading">
+                <div><strong>이벤트 수신량</strong><span>최근 60초</span></div>
+                <div className="chart-legend"><i /> 생활 신호</div>
+              </div>
+              <div className="signal-chart" aria-label="최근 60초 이벤트 수신량 막대 그래프">
+                {signalHistory.map((height, index) => (
+                  <span key={`${index}-${height}`} style={{ height: `${height}%` }} />
+                ))}
+              </div>
+              <div className="chart-axis"><span>60초 전</span><span>30초 전</span><span>현재</span></div>
+            </div>
+
+            <div className="event-feed-card">
+              <div className="feed-heading">
+                <div><strong>최근 수신 이벤트</strong><span>{liveEvents.length}건 표시</span></div>
+                <span className="feed-source">{apiBaseUrl ? "API" : "SIMULATION"}</span>
+              </div>
+              <div className="event-feed" aria-live="polite">
+                {liveEvents.map((event) => (
+                  <button key={event.id} className="feed-row" onClick={() => setSelectedId(event.residentId)}>
+                    <time>{event.time}</time>
+                    <span className={`feed-dot ${event.tone}`} />
+                    <span className="feed-person"><strong>{event.resident}</strong><small>{event.device}</small></span>
+                    <span className={`feed-signal ${event.tone}`}>{event.signal}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </section>
 

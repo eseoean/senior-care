@@ -115,6 +115,30 @@ class ApiTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422)
 
+    def test_live_event_feed_returns_recent_events(self) -> None:
+        self._post_event("evt-old", "LIGHT_ON", 60)
+        self._post_event("evt-new", "MOTION_DETECTED", 5)
+
+        response = self.client.get("/events", params={"limit": 1})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 1)
+        self.assertEqual(response.json()["events"][0]["event_id"], "evt-new")
+
+    def test_dashboard_origin_is_allowed_by_cors(self) -> None:
+        response = self.client.options(
+            "/events",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.headers["access-control-allow-origin"], "http://localhost:3000"
+        )
+
     def _post_event(self, event_id: str, event_type: str, minutes_ago: int) -> None:
         response = self.client.post(
             "/events", json=self._event_payload(event_id, event_type, minutes_ago)
