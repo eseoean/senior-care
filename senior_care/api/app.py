@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 
 from senior_care.models import Event, RiskStatus
 from senior_care.repository import DuplicateEventError, SQLiteRepository
@@ -20,6 +22,7 @@ from .schemas import (
     IncidentRead,
     IncidentResponseCreate,
     IncidentResponseRead,
+    LiveEventsRead,
     ResidentEventsRead,
     StatusRead,
 )
@@ -30,6 +33,18 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         title="Senior Care API",
         version="0.1.0",
         description="가상 생활 센서 기반 독거노인 안전 확인 프로토타입 API",
+    )
+    allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    configured_origins = os.getenv("SENIOR_CARE_CORS_ORIGINS")
+    if configured_origins:
+        allowed_origins.extend(
+            origin.strip() for origin in configured_origins.split(",") if origin.strip()
+        )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type"],
     )
     repository = SQLiteRepository(database_path)
     repository.initialize()
@@ -61,6 +76,20 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
                 detail=f"event_id '{error}' already exists with different data",
             ) from error
         return EventAccepted(event=EventRead(**stored), created=created)
+
+    @application.get("/events", response_model=LiveEventsRead)
+    def live_events(
+        request: Request,
+        after: Optional[datetime] = None,
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> LiveEventsRead:
+        if after is not None:
+            after = _evaluation_time(after)
+        events = [
+            EventRead(**row)
+            for row in _repository(request).list_recent_events(after=after, limit=limit)
+        ]
+        return LiveEventsRead(events=events, count=len(events))
 
     @application.get(
         "/residents/{resident_id}/events",

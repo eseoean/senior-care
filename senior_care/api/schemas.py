@@ -117,3 +117,8 @@ class IncidentResponseRead(BaseModel):
 class ResidentEventsRead(BaseModel):
     resident_id: str
     events: List[EventRead]
+
+
+class LiveEventsRead(BaseModel):
+    events: List[EventRead]
+    count: int

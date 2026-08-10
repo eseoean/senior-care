@@ -101,6 +101,7 @@ curl "http://127.0.0.1:8000/residents/resident-001/status?at=2026-08-10T12:00:00
 |---|---|---|
 | `GET` | `/health` | 서버 상태 확인 |
 | `POST` | `/events` | 가상 센서 이벤트 수신 |
+| `GET` | `/events` | 실시간 이벤트 피드 조회 |
 | `GET` | `/residents/{id}/events` | 최근 생활 이벤트 조회 |
 | `GET` | `/residents/{id}/status` | 현재 위험 상태 조회 |
 | `POST` | `/residents/{id}/away` | 외출 일정 등록 |
@@ -109,6 +110,28 @@ curl "http://127.0.0.1:8000/residents/resident-001/status?at=2026-08-10T12:00:00
 | `POST` | `/incidents/{id}/responses` | 본인·보호자·사회복지사 확인 결과 기록 |
 
 상세 요청과 응답 예시는 [API 문서](./docs/API.md)를 참고합니다.
+
+## 사회복지사 대시보드
+
+`dashboard/`에는 가상 대상자의 안전 상태를 모니터링하는 반응형 웹 대시보드가 있습니다.
+
+```bash
+cd dashboard
+npm install
+npm run dev
+```
+
+브라우저에서 `http://localhost:3000`을 열면 다음 기능을 시연할 수 있습니다.
+
+- 위험 단계별 현황 요약과 필터
+- 긴급 확인 대상 우선 노출
+- 대상자별 생활 신호 타임라인
+- 연결 기기 상태와 보호자 연락망
+- 사회복지사 확인 업무 수락
+- 가상 실시간 이벤트 피드와 최근 60초 수신량
+- 일상·주의·긴급 시나리오 전환 및 수신 일시정지
+
+현재 대시보드는 실제 개인정보나 센서 정보가 아닌 포트폴리오용 가상 데이터를 사용합니다. `NEXT_PUBLIC_API_BASE_URL`을 설정하면 로컬 FastAPI의 이벤트 피드와 연결할 수 있습니다.
 
 ## 시나리오
 
@@ -139,6 +162,7 @@ curl "http://127.0.0.1:8000/residents/resident-001/status?at=2026-08-10T12:00:00
 .
 ├── README.md
 ├── SERVICE_PLAN.md             # 전체 서비스 기획서
+├── dashboard/                  # 사회복지사용 React 대시보드
 ├── pyproject.toml
 ├── senior_care/
 │   ├── __init__.py
@@ -170,7 +194,7 @@ curl "http://127.0.0.1:8000/residents/resident-001/status?at=2026-08-10T12:00:00
 - [x] 가상 센서 이벤트 생성기
 - [x] 규칙 기반 위험 판정과 단위 테스트
 - [x] REST API 및 SQLite 이벤트 저장소
-- [ ] 사회복지사용 모니터링 대시보드
+- [x] 사회복지사용 모니터링 대시보드
 - [ ] AI 스피커 응답 시뮬레이션
 - [ ] 알림 수락·자동 승계 워크플로
 - [ ] 개인별 생활 패턴 보조 모델

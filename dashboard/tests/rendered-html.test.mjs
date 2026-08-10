@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+async function render() {
+  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
+  const { default: worker } = await import(workerUrl.href);
+
+  return worker.fetch(
+    new Request("http://localhost/", {
+      headers: { accept: "text/html" },
+    }),
+    {
+      ASSETS: {
+        fetch: async () => new Response("Not found", { status: 404 }),
+      },
+    },
+    {
+      waitUntil() {},
+      passThroughOnException() {},
+    },
+  );
+}
+
+test("server-renders the senior-care dashboard", async () => {
+  const response = await render();
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
+
+  const html = await response.text();
+  assert.match(html, /<title>안심결 \| 독거노인 생활안전 모니터링<\/title>/i);
+  assert.match(html, /통합 현황/);
+  assert.match(html, /김영자/);
+  assert.match(html, /최우선 확인/);
+  assert.match(html, /대상자 모니터링/);
+  assert.match(html, /실시간 생활 신호/);
+  assert.match(html, /최근 수신 이벤트/);
+  assert.match(html, /가상 센서 이벤트가 2.4초마다 생성됩니다/);
+  assert.doesNotMatch(html, /codex-preview|Your site is taking shape|SkeletonPreview/);
+});
