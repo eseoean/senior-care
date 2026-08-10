@@ -102,6 +102,43 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(response.json()["incident_status"], "RESOLVED_SAFE")
         self.assertEqual(incident.json()["status"], "RESOLVED_SAFE")
 
+    def test_speaker_check_retries_then_escalates_with_notification_logs(self) -> None:
+        incident_id = self._create_inactivity_incident()
+
+        first = self.client.post(
+            f"/incidents/{incident_id}/speaker-checks",
+            json={"response_type": "NO_RESPONSE", "attempt": 1},
+        )
+        second = self.client.post(
+            f"/incidents/{incident_id}/speaker-checks",
+            json={"response_type": "NO_RESPONSE", "attempt": 2},
+        )
+        activity = self.client.get(f"/incidents/{incident_id}/activity")
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["incident"]["status"], "OPEN")
+        self.assertEqual(first.json()["notifications"], [])
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["incident"]["status"], "ESCALATED")
+        self.assertEqual(len(second.json()["notifications"]), 2)
+        self.assertEqual(len(activity.json()["responses"]), 2)
+        self.assertEqual(len(activity.json()["notifications"]), 2)
+
+    def test_speaker_safe_response_resolves_incident(self) -> None:
+        incident_id = self._create_inactivity_incident()
+
+        response = self.client.post(
+            f"/incidents/{incident_id}/speaker-checks",
+            json={"response_type": "SAFE", "attempt": 1},
+        )
+        incidents = self.client.get("/incidents", params={"status": "RESOLVED_SAFE"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["incident"]["status"], "RESOLVED_SAFE")
+        self.assertEqual(response.json()["notifications"], [])
+        self.assertEqual(incidents.json()["count"], 1)
+        self.assertEqual(incidents.json()["incidents"][0]["incident_id"], incident_id)
+
     def test_unknown_resident_returns_not_found(self) -> None:
         response = self.client.get("/residents/unknown/status")
 
@@ -144,6 +181,15 @@ class ApiTest(unittest.TestCase):
             "/events", json=self._event_payload(event_id, event_type, minutes_ago)
         )
         self.assertEqual(response.status_code, 202)
+
+    def _create_inactivity_incident(self) -> str:
+        self._post_event(f"evt-fridge-{id(self)}", "REFRIGERATOR_DOOR_OPEN", 260)
+        self._post_event(f"evt-heartbeat-{id(self)}", "GATEWAY_HEARTBEAT", 2)
+        evaluation = self.client.post(
+            "/residents/resident-001/evaluations", params={"at": NOW.isoformat()}
+        )
+        self.assertEqual(evaluation.status_code, 200)
+        return evaluation.json()["incident"]["incident_id"]
 
     @staticmethod
     def _event_payload(event_id: str, event_type: str, minutes_ago: int) -> dict:

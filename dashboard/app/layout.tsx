@@ -15,7 +15,7 @@ export async function generateMetadata(): Promise<Metadata> {
   const protocol =
     requestHeaders.get("x-forwarded-proto") ??
     (host.startsWith("localhost") ? "http" : "https");
-  const imageUrl = `${protocol}://${host}/og-live.png`;
+  const imageUrl = `${protocol}://${host}/og-workflow.png`;
 
   return {
     title,
@@ -25,7 +25,7 @@ export async function generateMetadata(): Promise<Metadata> {
       description,
       type: "website",
       locale: "ko_KR",
-      images: [{ url: imageUrl, width: 1731, height: 909, alt: "안심결 실시간 생활안전 모니터링" }],
+      images: [{ url: imageUrl, width: 1731, height: 909, alt: "안심결 생활 신호 기반 안전 확인 흐름" }],
     },
     twitter: {
       card: "summary_large_image",

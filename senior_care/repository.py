@@ -69,6 +69,20 @@ class SQLiteRepository:
                     responded_at TEXT NOT NULL,
                     FOREIGN KEY (incident_id) REFERENCES incidents(incident_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS notification_logs (
+                    notification_id TEXT PRIMARY KEY,
+                    incident_id TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    recipient_type TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (incident_id) REFERENCES incidents(incident_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_notification_logs_incident
+                    ON notification_logs(incident_id, created_at);
                 """
             )
 
@@ -232,6 +246,34 @@ class SQLiteRepository:
             ).fetchone()
         return dict(row) if row is not None else None
 
+    def list_incidents(
+        self, status_filter: Optional[str] = None, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM incidents"
+        parameters: List[Any] = []
+        if status_filter is not None:
+            query += " WHERE status = ?"
+            parameters.append(status_filter)
+        query += " ORDER BY updated_at DESC LIMIT ?"
+        parameters.append(limit)
+        with self._connect() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_incident_responses(self, incident_id: str) -> List[Dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT response_id, incident_id, responder_type, response_type,
+                       note, responded_at
+                FROM incident_responses
+                WHERE incident_id = ?
+                ORDER BY responded_at, response_id
+                """,
+                (incident_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def add_incident_response(
         self,
         incident_id: str,
@@ -239,8 +281,11 @@ class SQLiteRepository:
         response_type: str,
         note: Optional[str],
         responded_at: datetime,
+        incident_status: Optional[str] = None,
     ) -> Dict[str, Any]:
-        incident_status = RESOLVED_SAFE if response_type == "SAFE" else ESCALATED
+        incident_status = incident_status or (
+            RESOLVED_SAFE if response_type == "SAFE" else ESCALATED
+        )
         with self._connect() as connection:
             cursor = connection.execute(
                 """
@@ -269,6 +314,49 @@ class SQLiteRepository:
             "responded_at": responded_at.isoformat(),
             "incident_status": incident_status,
         }
+
+    def create_notification(
+        self,
+        incident_id: str,
+        channel: str,
+        recipient_type: str,
+        status: str,
+        message: str,
+        created_at: datetime,
+    ) -> Dict[str, Any]:
+        notification_id = f"ntf-{uuid4().hex[:12]}"
+        payload = {
+            "notification_id": notification_id,
+            "incident_id": incident_id,
+            "channel": channel,
+            "recipient_type": recipient_type,
+            "status": status,
+            "message": message,
+            "created_at": created_at.isoformat(),
+        }
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO notification_logs(
+                    notification_id, incident_id, channel, recipient_type,
+                    status, message, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                tuple(payload.values()),
+            )
+        return payload
+
+    def list_notifications(self, incident_id: str) -> List[Dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM notification_logs
+                WHERE incident_id = ?
+                ORDER BY created_at, notification_id
+                """,
+                (incident_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.database_path)

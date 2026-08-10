@@ -45,6 +45,16 @@ python3 -m senior_care simulate --scenario inactivity --seed 42
 python3 -m senior_care simulate --scenario device-outage --seed 42
 ```
 
+실행 중인 API로 현재 시각의 이벤트를 연속 전송할 수도 있습니다.
+
+```bash
+python3 -m senior_care stream \
+  --scenario inactivity \
+  --api-url http://127.0.0.1:8000 \
+  --count 12 \
+  --interval 1
+```
+
 생성한 이벤트를 JSON Lines 파일로 저장할 수도 있습니다.
 
 ```bash
@@ -106,7 +116,10 @@ curl "http://127.0.0.1:8000/residents/resident-001/status?at=2026-08-10T12:00:00
 | `GET` | `/residents/{id}/status` | 현재 위험 상태 조회 |
 | `POST` | `/residents/{id}/away` | 외출 일정 등록 |
 | `POST` | `/residents/{id}/evaluations` | 위험 평가 및 확인 사건 생성 |
+| `GET` | `/incidents` | 사건 목록과 상태별 필터 조회 |
 | `GET` | `/incidents/{id}` | 사건 상태 조회 |
+| `GET` | `/incidents/{id}/activity` | 응답과 알림 이력 조회 |
+| `POST` | `/incidents/{id}/speaker-checks` | AI 스피커 1·2차 확인과 자동 승계 |
 | `POST` | `/incidents/{id}/responses` | 본인·보호자·사회복지사 확인 결과 기록 |
 
 상세 요청과 응답 예시는 [API 문서](./docs/API.md)를 참고합니다.
@@ -128,6 +141,7 @@ npm run dev
 - 대상자별 생활 신호 타임라인
 - 연결 기기 상태와 보호자 연락망
 - 사회복지사 확인 업무 수락
+- AI 스피커 확인부터 보호자·담당자 알림까지 사건 워크플로 시연
 - 가상 실시간 이벤트 피드와 최근 60초 수신량
 - 일상·주의·긴급 시나리오 전환 및 수신 일시정지
 
@@ -173,7 +187,8 @@ npm run dev
 │   ├── models.py               # 이벤트·판정 모델
 │   ├── repository.py           # SQLite 저장소
 │   ├── risk.py                 # 규칙 기반 위험 판정
-│   └── simulator.py            # 가상 이벤트 시나리오
+│   ├── simulator.py            # 재현 가능한 가상 이벤트 시나리오
+│   └── streamer.py             # 실행 중인 API용 실시간 이벤트 전송기
 └── tests/
     ├── test_api.py
     ├── test_risk.py
@@ -195,8 +210,8 @@ npm run dev
 - [x] 규칙 기반 위험 판정과 단위 테스트
 - [x] REST API 및 SQLite 이벤트 저장소
 - [x] 사회복지사용 모니터링 대시보드
-- [ ] AI 스피커 응답 시뮬레이션
-- [ ] 알림 수락·자동 승계 워크플로
+- [x] AI 스피커 응답 시뮬레이션
+- [x] 알림 기록·자동 승계 워크플로
 - [ ] 개인별 생활 패턴 보조 모델
 
 상세 기획은 [SERVICE_PLAN.md](./SERVICE_PLAN.md)에서 확인할 수 있습니다.
