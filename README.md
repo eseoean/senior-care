@@ -25,9 +25,19 @@ flowchart LR
     C -->|게이트웨이 단절| G["기기 점검 알림"]
 ```
 
-## 빠른 시작
+## 설치
 
-Python 3.9 이상만 필요하며 외부 패키지를 사용하지 않습니다.
+Python 3.9 이상이 필요합니다. 가상 센서 시뮬레이터는 표준 라이브러리만 사용하고, API 서버는 FastAPI와 Uvicorn을 사용합니다.
+
+시뮬레이터만 실행할 때는 별도 설치가 필요 없습니다. API까지 실행하려면 프로젝트 전용 가상환경을 준비합니다.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+```
+
+## 가상 센서 시뮬레이터
 
 ```bash
 python3 -m senior_care simulate --scenario normal --seed 42
@@ -47,8 +57,58 @@ python3 -m senior_care simulate \
 테스트 실행:
 
 ```bash
-python3 -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 ```
+
+## FastAPI 서버
+
+서버 실행:
+
+```bash
+source .venv/bin/activate
+uvicorn senior_care.api.app:app --reload
+```
+
+- API 주소: `http://127.0.0.1:8000`
+- Swagger UI: `http://127.0.0.1:8000/docs`
+- OpenAPI JSON: `http://127.0.0.1:8000/openapi.json`
+- SQLite 파일: `data/senior_care.db`
+
+가상 이벤트 전송 예시:
+
+```bash
+curl -X POST http://127.0.0.1:8000/events \
+  -H "Content-Type: application/json" \
+  -d '{
+    "event_id": "evt-demo-001",
+    "resident_id": "resident-001",
+    "device_id": "refrigerator-01",
+    "event_type": "REFRIGERATOR_DOOR_OPEN",
+    "occurred_at": "2026-08-10T11:30:00+09:00",
+    "device_health": "NORMAL"
+  }'
+```
+
+상태 조회:
+
+```bash
+curl "http://127.0.0.1:8000/residents/resident-001/status?at=2026-08-10T12:00:00%2B09:00"
+```
+
+주요 엔드포인트:
+
+| Method | 경로 | 역할 |
+|---|---|---|
+| `GET` | `/health` | 서버 상태 확인 |
+| `POST` | `/events` | 가상 센서 이벤트 수신 |
+| `GET` | `/residents/{id}/events` | 최근 생활 이벤트 조회 |
+| `GET` | `/residents/{id}/status` | 현재 위험 상태 조회 |
+| `POST` | `/residents/{id}/away` | 외출 일정 등록 |
+| `POST` | `/residents/{id}/evaluations` | 위험 평가 및 확인 사건 생성 |
+| `GET` | `/incidents/{id}` | 사건 상태 조회 |
+| `POST` | `/incidents/{id}/responses` | 본인·보호자·사회복지사 확인 결과 기록 |
+
+상세 요청과 응답 예시는 [API 문서](./docs/API.md)를 참고합니다.
 
 ## 시나리오
 
@@ -83,10 +143,15 @@ python3 -m unittest discover -s tests -v
 ├── senior_care/
 │   ├── __init__.py
 │   ├── __main__.py             # CLI 진입점
+│   ├── api/
+│   │   ├── app.py              # FastAPI 엔드포인트
+│   │   └── schemas.py          # 요청·응답 스키마
 │   ├── models.py               # 이벤트·판정 모델
+│   ├── repository.py           # SQLite 저장소
 │   ├── risk.py                 # 규칙 기반 위험 판정
 │   └── simulator.py            # 가상 이벤트 시나리오
 └── tests/
+    ├── test_api.py
     ├── test_risk.py
     └── test_simulator.py
 ```
@@ -104,7 +169,7 @@ python3 -m unittest discover -s tests -v
 - [x] 서비스 기획 및 위험 단계 정의
 - [x] 가상 센서 이벤트 생성기
 - [x] 규칙 기반 위험 판정과 단위 테스트
-- [ ] REST API 및 이벤트 저장소
+- [x] REST API 및 SQLite 이벤트 저장소
 - [ ] 사회복지사용 모니터링 대시보드
 - [ ] AI 스피커 응답 시뮬레이션
 - [ ] 알림 수락·자동 승계 워크플로

@@ -1,0 +1,137 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from senior_care.api.app import create_app
+
+
+KST = timezone(timedelta(hours=9))
+NOW = datetime(2026, 8, 10, 12, 0, tzinfo=KST)
+
+
+class ApiTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        database_path = Path(self.temporary_directory.name) / "test.db"
+        self.client = TestClient(create_app(database_path))
+
+    def tearDown(self) -> None:
+        self.client.close()
+        self.temporary_directory.cleanup()
+
+    def test_health_check(self) -> None:
+        response = self.client.get("/health")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_event_ingestion_is_idempotent_and_rejects_conflict(self) -> None:
+        payload = self._event_payload("evt-1", "MOTION_DETECTED", 20)
+
+        first = self.client.post("/events", json=payload)
+        repeated = self.client.post("/events", json=payload)
+        conflicting_payload = {**payload, "device_id": "different-device"}
+        conflicting = self.client.post("/events", json=conflicting_payload)
+
+        self.assertEqual(first.status_code, 202)
+        self.assertTrue(first.json()["created"])
+        self.assertEqual(repeated.status_code, 202)
+        self.assertFalse(repeated.json()["created"])
+        self.assertEqual(conflicting.status_code, 409)
+
+    def test_status_and_event_timeline(self) -> None:
+        self._post_event("evt-motion", "MOTION_DETECTED", 20)
+        self._post_event("evt-heartbeat", "GATEWAY_HEARTBEAT", 2)
+
+        status_response = self.client.get(
+            "/residents/resident-001/status", params={"at": NOW.isoformat()}
+        )
+        events_response = self.client.get("/residents/resident-001/events")
+
+        self.assertEqual(status_response.status_code, 200)
+        self.assertEqual(status_response.json()["status"], "NORMAL")
+        self.assertEqual(status_response.json()["inactive_minutes"], 20)
+        self.assertEqual(events_response.status_code, 200)
+        self.assertEqual(len(events_response.json()["events"]), 2)
+        self.assertEqual(
+            events_response.json()["events"][0]["event_type"], "GATEWAY_HEARTBEAT"
+        )
+
+    def test_away_schedule_changes_status(self) -> None:
+        self._post_event("evt-heartbeat", "GATEWAY_HEARTBEAT", 2)
+        away_until = NOW + timedelta(hours=3)
+
+        away_response = self.client.post(
+            "/residents/resident-001/away",
+            json={"away_until": away_until.isoformat()},
+        )
+        status_response = self.client.get(
+            "/residents/resident-001/status", params={"at": NOW.isoformat()}
+        )
+
+        self.assertEqual(away_response.status_code, 200)
+        self.assertEqual(status_response.json()["status"], "AWAY")
+
+    def test_evaluation_creates_and_resolves_incident(self) -> None:
+        self._post_event("evt-fridge", "REFRIGERATOR_DOOR_OPEN", 260)
+        self._post_event("evt-heartbeat", "GATEWAY_HEARTBEAT", 2)
+
+        evaluation = self.client.post(
+            "/residents/resident-001/evaluations", params={"at": NOW.isoformat()}
+        )
+
+        self.assertEqual(evaluation.status_code, 200)
+        self.assertEqual(evaluation.json()["assessment"]["status"], "CHECKING_RESIDENT")
+        incident_id = evaluation.json()["incident"]["incident_id"]
+
+        response = self.client.post(
+            f"/incidents/{incident_id}/responses",
+            json={
+                "responder_type": "GUARDIAN",
+                "response_type": "SAFE",
+                "note": "전화로 안전을 확인함",
+                "responded_at": (NOW + timedelta(minutes=5)).isoformat(),
+            },
+        )
+        incident = self.client.get(f"/incidents/{incident_id}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["incident_status"], "RESOLVED_SAFE")
+        self.assertEqual(incident.json()["status"], "RESOLVED_SAFE")
+
+    def test_unknown_resident_returns_not_found(self) -> None:
+        response = self.client.get("/residents/unknown/status")
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_event_timestamp_requires_timezone(self) -> None:
+        payload = self._event_payload("evt-naive", "MOTION_DETECTED", 20)
+        payload["occurred_at"] = "2026-08-10T11:40:00"
+
+        response = self.client.post("/events", json=payload)
+
+        self.assertEqual(response.status_code, 422)
+
+    def _post_event(self, event_id: str, event_type: str, minutes_ago: int) -> None:
+        response = self.client.post(
+            "/events", json=self._event_payload(event_id, event_type, minutes_ago)
+        )
+        self.assertEqual(response.status_code, 202)
+
+    @staticmethod
+    def _event_payload(event_id: str, event_type: str, minutes_ago: int) -> dict:
+        return {
+            "event_id": event_id,
+            "resident_id": "resident-001",
+            "device_id": f"device-{event_id}",
+            "event_type": event_type,
+            "occurred_at": (NOW - timedelta(minutes=minutes_ago)).isoformat(),
+            "device_health": "NORMAL",
+        }
+
+
+if __name__ == "__main__":
+    unittest.main()

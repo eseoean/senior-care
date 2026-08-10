@@ -1,0 +1,263 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from uuid import uuid4
+
+from .models import DeviceHealth, Event, EventType, RiskAssessment
+
+
+OPEN = "OPEN"
+RESOLVED_SAFE = "RESOLVED_SAFE"
+ESCALATED = "ESCALATED"
+
+
+class DuplicateEventError(Exception):
+    """Raised when an event ID already exists with different data."""
+
+
+class SQLiteRepository:
+    def __init__(self, database_path: Path) -> None:
+        self.database_path = database_path
+
+    def initialize(self) -> None:
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS residents (
+                    resident_id TEXT PRIMARY KEY,
+                    away_until TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS events (
+                    event_id TEXT PRIMARY KEY,
+                    resident_id TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    received_at TEXT NOT NULL,
+                    device_health TEXT NOT NULL,
+                    FOREIGN KEY (resident_id) REFERENCES residents(resident_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_events_resident_occurred
+                    ON events(resident_id, occurred_at DESC);
+
+                CREATE TABLE IF NOT EXISTS incidents (
+                    incident_id TEXT PRIMARY KEY,
+                    resident_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    risk_status TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (resident_id) REFERENCES residents(resident_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_incidents_resident_status
+                    ON incidents(resident_id, status);
+
+                CREATE TABLE IF NOT EXISTS incident_responses (
+                    response_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    incident_id TEXT NOT NULL,
+                    responder_type TEXT NOT NULL,
+                    response_type TEXT NOT NULL,
+                    note TEXT,
+                    responded_at TEXT NOT NULL,
+                    FOREIGN KEY (incident_id) REFERENCES incidents(incident_id)
+                );
+                """
+            )
+
+    def save_event(self, event: Event, received_at: datetime) -> Tuple[Dict[str, Any], bool]:
+        payload = {
+            **event.to_dict(),
+            "received_at": received_at.isoformat(),
+        }
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO residents(resident_id) VALUES (?)",
+                (event.resident_id,),
+            )
+            existing = connection.execute(
+                "SELECT * FROM events WHERE event_id = ?", (event.event_id,)
+            ).fetchone()
+            if existing is not None:
+                existing_payload = dict(existing)
+                comparable_keys = (
+                    "event_id",
+                    "resident_id",
+                    "device_id",
+                    "event_type",
+                    "occurred_at",
+                    "device_health",
+                )
+                if any(existing_payload[key] != payload[key] for key in comparable_keys):
+                    raise DuplicateEventError(event.event_id)
+                return existing_payload, False
+
+            connection.execute(
+                """
+                INSERT INTO events(
+                    event_id, resident_id, device_id, event_type,
+                    occurred_at, received_at, device_health
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.event_id,
+                    event.resident_id,
+                    event.device_id,
+                    event.event_type.value,
+                    event.occurred_at.isoformat(),
+                    received_at.isoformat(),
+                    event.device_health.value,
+                ),
+            )
+        return payload, True
+
+    def resident_exists(self, resident_id: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM residents WHERE resident_id = ?", (resident_id,)
+            ).fetchone()
+        return row is not None
+
+    def list_events(self, resident_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM events
+                WHERE resident_id = ?
+                ORDER BY occurred_at DESC
+                LIMIT ?
+                """,
+                (resident_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def domain_events(self, resident_id: str) -> List[Event]:
+        return [
+            Event(
+                event_id=row["event_id"],
+                resident_id=row["resident_id"],
+                device_id=row["device_id"],
+                event_type=EventType(row["event_type"]),
+                occurred_at=datetime.fromisoformat(row["occurred_at"]),
+                device_health=DeviceHealth(row["device_health"]),
+            )
+            for row in self.list_events(resident_id, limit=10_000)
+        ]
+
+    def set_away_until(self, resident_id: str, away_until: datetime) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO residents(resident_id, away_until) VALUES (?, ?)
+                ON CONFLICT(resident_id) DO UPDATE SET away_until = excluded.away_until
+                """,
+                (resident_id, away_until.isoformat()),
+            )
+
+    def get_away_until(self, resident_id: str) -> Optional[datetime]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT away_until FROM residents WHERE resident_id = ?", (resident_id,)
+            ).fetchone()
+        if row is None or row["away_until"] is None:
+            return None
+        return datetime.fromisoformat(row["away_until"])
+
+    def create_or_get_open_incident(
+        self,
+        resident_id: str,
+        assessment: RiskAssessment,
+        now: datetime,
+    ) -> Dict[str, Any]:
+        with self._connect() as connection:
+            existing = connection.execute(
+                """
+                SELECT * FROM incidents
+                WHERE resident_id = ? AND status = ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (resident_id, OPEN),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing)
+
+            incident_id = f"inc-{uuid4().hex[:12]}"
+            connection.execute(
+                """
+                INSERT INTO incidents(
+                    incident_id, resident_id, status, risk_status,
+                    reason, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    incident_id,
+                    resident_id,
+                    OPEN,
+                    assessment.status.value,
+                    assessment.reason,
+                    now.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)
+            ).fetchone()
+        return dict(row)
+
+    def get_incident(self, incident_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def add_incident_response(
+        self,
+        incident_id: str,
+        responder_type: str,
+        response_type: str,
+        note: Optional[str],
+        responded_at: datetime,
+    ) -> Dict[str, Any]:
+        incident_status = RESOLVED_SAFE if response_type == "SAFE" else ESCALATED
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO incident_responses(
+                    incident_id, responder_type, response_type, note, responded_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    incident_id,
+                    responder_type,
+                    response_type,
+                    note,
+                    responded_at.isoformat(),
+                ),
+            )
+            connection.execute(
+                "UPDATE incidents SET status = ?, updated_at = ? WHERE incident_id = ?",
+                (incident_status, responded_at.isoformat(), incident_id),
+            )
+        return {
+            "response_id": cursor.lastrowid,
+            "incident_id": incident_id,
+            "responder_type": responder_type,
+            "response_type": response_type,
+            "note": note,
+            "responded_at": responded_at.isoformat(),
+            "incident_status": incident_status,
+        }
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.database_path)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection

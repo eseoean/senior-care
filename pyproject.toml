@@ -3,9 +3,25 @@ name = "senior-care"
 version = "0.1.0"
 description = "Virtual sensor simulation for a senior safety monitoring portfolio project"
 requires-python = ">=3.9"
+dependencies = [
+  "fastapi==0.128.2",
+  "uvicorn[standard]==0.39.0",
+]
 
 [project.scripts]
 senior-care = "senior_care.__main__:main"
+
+[project.optional-dependencies]
+dev = [
+  "httpx==0.28.1",
+]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["senior_care*"]
 
 [tool.ruff]
 line-length = 100

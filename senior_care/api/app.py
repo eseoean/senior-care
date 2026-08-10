@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Query, Request, status
+
+from senior_care.models import Event, RiskStatus
+from senior_care.repository import DuplicateEventError, SQLiteRepository
+from senior_care.risk import assess_risk
+
+from .schemas import (
+    AwayCreate,
+    AwayRead,
+    EvaluationRead,
+    EventAccepted,
+    EventCreate,
+    EventRead,
+    IncidentRead,
+    IncidentResponseCreate,
+    IncidentResponseRead,
+    ResidentEventsRead,
+    StatusRead,
+)
+
+
+def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
+    application = FastAPI(
+        title="Senior Care API",
+        version="0.1.0",
+        description="가상 생활 센서 기반 독거노인 안전 확인 프로토타입 API",
+    )
+    repository = SQLiteRepository(database_path)
+    repository.initialize()
+    application.state.repository = repository
+
+    @application.get("/health")
+    def health() -> dict:
+        return {"status": "ok"}
+
+    @application.post(
+        "/events",
+        response_model=EventAccepted,
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    def receive_event(payload: EventCreate, request: Request) -> EventAccepted:
+        event = Event(
+            event_id=payload.event_id,
+            resident_id=payload.resident_id,
+            device_id=payload.device_id,
+            event_type=payload.event_type,
+            occurred_at=payload.occurred_at,
+            device_health=payload.device_health,
+        )
+        try:
+            stored, created = _repository(request).save_event(event, _now())
+        except DuplicateEventError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"event_id '{error}' already exists with different data",
+            ) from error
+        return EventAccepted(event=EventRead(**stored), created=created)
+
+    @application.get(
+        "/residents/{resident_id}/events",
+        response_model=ResidentEventsRead,
+    )
+    def resident_events(
+        resident_id: str,
+        request: Request,
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> ResidentEventsRead:
+        repository = _repository(request)
+        _require_resident(repository, resident_id)
+        events = [EventRead(**row) for row in repository.list_events(resident_id, limit)]
+        return ResidentEventsRead(resident_id=resident_id, events=events)
+
+    @application.get(
+        "/residents/{resident_id}/status",
+        response_model=StatusRead,
+    )
+    def resident_status(
+        resident_id: str,
+        request: Request,
+        at: Optional[datetime] = None,
+    ) -> StatusRead:
+        repository = _repository(request)
+        _require_resident(repository, resident_id)
+        evaluated_at = _evaluation_time(at)
+        return _status_read(repository, resident_id, evaluated_at)
+
+    @application.post(
+        "/residents/{resident_id}/away",
+        response_model=AwayRead,
+    )
+    def register_away(
+        resident_id: str, payload: AwayCreate, request: Request
+    ) -> AwayRead:
+        repository = _repository(request)
+        repository.set_away_until(resident_id, payload.away_until)
+        return AwayRead(resident_id=resident_id, away_until=payload.away_until)
+
+    @application.post(
+        "/residents/{resident_id}/evaluations",
+        response_model=EvaluationRead,
+    )
+    def evaluate_resident(
+        resident_id: str,
+        request: Request,
+        at: Optional[datetime] = None,
+    ) -> EvaluationRead:
+        repository = _repository(request)
+        _require_resident(repository, resident_id)
+        evaluated_at = _evaluation_time(at)
+        assessment = assess_risk(
+            repository.domain_events(resident_id),
+            evaluated_at,
+            away_until=repository.get_away_until(resident_id),
+        )
+        status_read = _assessment_to_status(resident_id, assessment, evaluated_at)
+        incident = None
+        if assessment.status is RiskStatus.CHECKING_RESIDENT:
+            incident = IncidentRead(
+                **repository.create_or_get_open_incident(
+                    resident_id, assessment, evaluated_at
+                )
+            )
+        return EvaluationRead(assessment=status_read, incident=incident)
+
+    @application.get("/incidents/{incident_id}", response_model=IncidentRead)
+    def incident_detail(incident_id: str, request: Request) -> IncidentRead:
+        incident = _repository(request).get_incident(incident_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail="incident not found")
+        return IncidentRead(**incident)
+
+    @application.post(
+        "/incidents/{incident_id}/responses",
+        response_model=IncidentResponseRead,
+    )
+    def record_incident_response(
+        incident_id: str,
+        payload: IncidentResponseCreate,
+        request: Request,
+    ) -> IncidentResponseRead:
+        repository = _repository(request)
+        incident = repository.get_incident(incident_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail="incident not found")
+        if incident["status"] != "OPEN":
+            raise HTTPException(status_code=409, detail="incident is already closed")
+        result = repository.add_incident_response(
+            incident_id=incident_id,
+            responder_type=payload.responder_type.value,
+            response_type=payload.response_type.value,
+            note=payload.note,
+            responded_at=payload.responded_at or _now(),
+        )
+        return IncidentResponseRead(**result)
+
+    return application
+
+
+def _repository(request: Request) -> SQLiteRepository:
+    return request.app.state.repository
+
+
+def _require_resident(repository: SQLiteRepository, resident_id: str) -> None:
+    if not repository.resident_exists(resident_id):
+        raise HTTPException(status_code=404, detail="resident not found")
+
+
+def _status_read(
+    repository: SQLiteRepository, resident_id: str, evaluated_at: datetime
+) -> StatusRead:
+    assessment = assess_risk(
+        repository.domain_events(resident_id),
+        evaluated_at,
+        away_until=repository.get_away_until(resident_id),
+    )
+    return _assessment_to_status(resident_id, assessment, evaluated_at)
+
+
+def _assessment_to_status(resident_id, assessment, evaluated_at) -> StatusRead:
+    return StatusRead(
+        resident_id=resident_id,
+        status=assessment.status,
+        reason=assessment.reason,
+        next_action=assessment.next_action,
+        last_activity_at=assessment.last_activity_at,
+        inactive_minutes=assessment.inactive_minutes,
+        evaluated_at=evaluated_at,
+    )
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _evaluation_time(value: Optional[datetime]) -> datetime:
+    if value is None:
+        return _now()
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise HTTPException(status_code=422, detail="timezone offset is required for 'at'")
+    return value
+
+
+app = create_app()

@@ -1,0 +1,133 @@
+# Senior Care API
+
+가상 생활 센서 이벤트를 수신하고 대상자의 상태, 외출 일정, 안전 확인 사건을 관리하는 프로토타입 API입니다.
+
+## 실행
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+uvicorn senior_care.api.app:app --reload
+```
+
+로컬 서버를 실행하면 `http://127.0.0.1:8000/docs`에서 모든 스키마와 API를 직접 호출할 수 있습니다.
+
+## 시간 형식
+
+모든 시각은 ISO 8601 형식을 사용하고 시간대 오프셋을 반드시 포함합니다.
+
+```text
+2026-08-10T12:00:00+09:00
+```
+
+시간대가 없는 `2026-08-10T12:00:00`과 같은 값은 `422 Unprocessable Entity`로 거부합니다.
+
+## 이벤트 수신
+
+### `POST /events`
+
+```json
+{
+  "event_id": "evt-demo-001",
+  "resident_id": "resident-001",
+  "device_id": "refrigerator-01",
+  "event_type": "REFRIGERATOR_DOOR_OPEN",
+  "occurred_at": "2026-08-10T11:30:00+09:00",
+  "device_health": "NORMAL"
+}
+```
+
+성공 시 `202 Accepted`를 반환합니다. 네트워크 재시도로 같은 이벤트가 다시 전달되어도 한 번만 저장하며 응답의 `created`가 `false`가 됩니다. 동일한 `event_id`에 서로 다른 내용이 들어오면 `409 Conflict`를 반환합니다.
+
+지원 이벤트 종류:
+
+- `REFRIGERATOR_DOOR_OPEN`
+- `LIGHT_ON`
+- `FRONT_DOOR_OPEN`
+- `MOTION_DETECTED`
+- `TV_ON`
+- `GATEWAY_HEARTBEAT`
+
+## 대상자 상태
+
+### `GET /residents/{resident_id}/status`
+
+선택 쿼리 `at`으로 평가 기준 시각을 지정할 수 있습니다. 지정하지 않으면 서버의 현재 UTC 시각을 사용합니다.
+
+```json
+{
+  "resident_id": "resident-001",
+  "status": "NORMAL",
+  "reason": "최근 30분 이내에 생활 신호가 확인되었습니다.",
+  "next_action": "현재 상태를 유지합니다.",
+  "last_activity_at": "2026-08-10T11:30:00+09:00",
+  "inactive_minutes": 30,
+  "evaluated_at": "2026-08-10T12:00:00+09:00"
+}
+```
+
+상태 값:
+
+- `NORMAL`: 최근 생활 신호가 있음
+- `OBSERVING`: 2시간 초과 무신호
+- `CHECKING_RESIDENT`: 4시간 이상 무신호, 본인 확인 필요
+- `DEVICE_CHECK_REQUIRED`: 게이트웨이 하트비트 단절
+- `AWAY`: 등록된 외출 시간
+
+### `GET /residents/{resident_id}/events`
+
+최근 이벤트를 발생 시각 역순으로 반환합니다. `limit`은 1~500이며 기본값은 100입니다.
+
+## 외출 등록
+
+### `POST /residents/{resident_id}/away`
+
+```json
+{
+  "away_until": "2026-08-10T18:00:00+09:00"
+}
+```
+
+기준 시각이 `away_until` 이전이면 실내 무신호 대신 `AWAY` 상태를 반환합니다.
+
+## 위험 평가와 사건
+
+### `POST /residents/{resident_id}/evaluations`
+
+현재 데이터를 평가합니다. 결과가 `CHECKING_RESIDENT`이면 열려 있는 안전 확인 사건을 생성합니다. 같은 대상자에게 이미 열린 사건이 있으면 중복 생성하지 않습니다.
+
+상태 조회인 `GET /status`는 데이터를 변경하지 않으며, 사건 생성은 이 엔드포인트에서만 수행합니다.
+
+### `GET /incidents/{incident_id}`
+
+안전 확인 사건의 현재 상태를 반환합니다.
+
+사건 상태:
+
+- `OPEN`: 확인 진행 중
+- `RESOLVED_SAFE`: 안전 확인 완료
+- `ESCALATED`: 도움 요청 또는 미응답으로 상위 대응 필요
+
+### `POST /incidents/{incident_id}/responses`
+
+```json
+{
+  "responder_type": "GUARDIAN",
+  "response_type": "SAFE",
+  "note": "전화로 안전을 확인함",
+  "responded_at": "2026-08-10T12:05:00+09:00"
+}
+```
+
+`responder_type`은 `RESIDENT`, `GUARDIAN`, `SOCIAL_WORKER` 중 하나이며, `response_type`은 `SAFE`, `HELP_NEEDED`, `NO_RESPONSE` 중 하나입니다.
+
+- `SAFE` 응답은 사건을 `RESOLVED_SAFE`로 종료합니다.
+- `HELP_NEEDED`와 `NO_RESPONSE`는 사건을 `ESCALATED`로 전환합니다.
+- 이미 종료된 사건에 다시 응답하면 `409 Conflict`를 반환합니다.
+
+## 데이터 저장
+
+기본 SQLite 파일은 `data/senior_care.db`입니다. 데이터베이스와 WAL 파일은 Git에 포함되지 않습니다. 테스트는 각 테스트마다 임시 데이터베이스를 만들어 서로 영향을 주지 않습니다.
+
+현재 버전은 포트폴리오용 단일 프로세스 프로토타입입니다. 인증, 권한 관리, 마이그레이션 도구, 백그라운드 스케줄러는 후속 단계에서 추가합니다.

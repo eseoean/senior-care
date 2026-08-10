@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+from datetime import datetime
+from enum import Enum
+from typing import List, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+from senior_care.models import DeviceHealth, EventType, RiskStatus
+
+
+def _require_timezone(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("timezone offset is required")
+    return value
+
+
+def _require_optional_timezone(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    return _require_timezone(value)
+
+
+class EventCreate(BaseModel):
+    event_id: str = Field(min_length=1, max_length=100)
+    resident_id: str = Field(min_length=1, max_length=100)
+    device_id: str = Field(min_length=1, max_length=100)
+    event_type: EventType
+    occurred_at: datetime
+    device_health: DeviceHealth = DeviceHealth.NORMAL
+
+    _validate_occurred_at = field_validator("occurred_at")(_require_timezone)
+
+
+class EventRead(EventCreate):
+    received_at: datetime
+
+
+class EventAccepted(BaseModel):
+    event: EventRead
+    created: bool
+
+
+class StatusRead(BaseModel):
+    resident_id: str
+    status: RiskStatus
+    reason: str
+    next_action: str
+    last_activity_at: Optional[datetime]
+    inactive_minutes: Optional[int]
+    evaluated_at: datetime
+
+
+class AwayCreate(BaseModel):
+    away_until: datetime
+
+    _validate_away_until = field_validator("away_until")(_require_timezone)
+
+
+class AwayRead(BaseModel):
+    resident_id: str
+    away_until: datetime
+
+
+class IncidentStatus(str, Enum):
+    OPEN = "OPEN"
+    RESOLVED_SAFE = "RESOLVED_SAFE"
+    ESCALATED = "ESCALATED"
+
+
+class IncidentRead(BaseModel):
+    incident_id: str
+    resident_id: str
+    status: IncidentStatus
+    risk_status: RiskStatus
+    reason: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class EvaluationRead(BaseModel):
+    assessment: StatusRead
+    incident: Optional[IncidentRead]
+
+
+class ResponseType(str, Enum):
+    SAFE = "SAFE"
+    HELP_NEEDED = "HELP_NEEDED"
+    NO_RESPONSE = "NO_RESPONSE"
+
+
+class ResponderType(str, Enum):
+    RESIDENT = "RESIDENT"
+    GUARDIAN = "GUARDIAN"
+    SOCIAL_WORKER = "SOCIAL_WORKER"
+
+
+class IncidentResponseCreate(BaseModel):
+    responder_type: ResponderType
+    response_type: ResponseType
+    note: Optional[str] = Field(default=None, max_length=500)
+    responded_at: Optional[datetime] = None
+
+    _validate_responded_at = field_validator("responded_at")(_require_optional_timezone)
+
+
+class IncidentResponseRead(BaseModel):
+    response_id: int
+    incident_id: str
+    responder_type: ResponderType
+    response_type: ResponseType
+    note: Optional[str]
+    responded_at: datetime
+    incident_status: IncidentStatus
+
+
+class ResidentEventsRead(BaseModel):
+    resident_id: str
+    events: List[EventRead]
