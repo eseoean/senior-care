@@ -1,0 +1,11 @@
+[project]
+name = "senior-care"
+version = "0.1.0"
+description = "Virtual sensor simulation for a senior safety monitoring portfolio project"
+requires-python = ">=3.9"
+
+[project.scripts]
+senior-care = "senior_care.__main__:main"
+
+[tool.ruff]
+line-length = 100

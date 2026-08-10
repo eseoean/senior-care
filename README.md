@@ -1,0 +1,113 @@
+# Senior Care
+
+독거노인의 일상적인 생활 신호를 바탕으로 장시간 무활동을 감지하고, 본인 확인과 보호자·사회복지사 알림으로 이어지는 과정을 실험하는 포트폴리오 프로젝트입니다.
+
+실제 IoT 센서를 설치하는 대신 재현 가능한 가상 이벤트를 생성해 다음 문제를 구현하고 검증합니다.
+
+- 냉장고, 전등, 현관문, 움직임 센서의 가상 생활 이벤트 생성
+- 기기 장애와 실제 생활 무신호 구분
+- 최근 활동과 임계시간에 따른 위험 상태 판정
+- AI 스피커 확인 및 담당자 알림 단계 표현
+- 동일 시나리오를 반복 재현할 수 있는 테스트 환경 제공
+
+> 이 프로젝트는 의료기기나 실제 긴급신고 시스템이 아닌 학습·포트폴리오용 프로토타입입니다.
+
+## 동작 흐름
+
+```mermaid
+flowchart LR
+    A["가상 센서 이벤트"] --> B["이벤트 수집"]
+    B --> C["위험 상태 판정"]
+    C -->|정상| D["상태 갱신"]
+    C -->|장시간 무신호| E["AI 스피커 확인"]
+    E -->|응답| D
+    E -->|미응답| F["보호자·사회복지사 알림"]
+    C -->|게이트웨이 단절| G["기기 점검 알림"]
+```
+
+## 빠른 시작
+
+Python 3.9 이상만 필요하며 외부 패키지를 사용하지 않습니다.
+
+```bash
+python3 -m senior_care simulate --scenario normal --seed 42
+python3 -m senior_care simulate --scenario inactivity --seed 42
+python3 -m senior_care simulate --scenario device-outage --seed 42
+```
+
+생성한 이벤트를 JSON Lines 파일로 저장할 수도 있습니다.
+
+```bash
+python3 -m senior_care simulate \
+  --scenario inactivity \
+  --seed 42 \
+  --output data/generated/inactivity.jsonl
+```
+
+테스트 실행:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## 시나리오
+
+| 시나리오 | 설명 | 예상 판정 |
+|---|---|---|
+| `normal` | 최근까지 여러 생활 신호가 발생 | `NORMAL` |
+| `inactivity` | 평소 활동 시간대에 4시간 이상 생활 신호 없음 | `CHECKING_RESIDENT` |
+| `device-outage` | 생활 신호와 게이트웨이 하트비트가 함께 단절 | `DEVICE_CHECK_REQUIRED` |
+| `away` | 외출 일정이 등록된 상태에서 실내 신호 없음 | `AWAY` |
+
+시뮬레이션 기준 시각은 기본적으로 `2026-08-10T12:00:00+09:00`으로 고정되어 있어 같은 seed로 동일한 결과를 재현할 수 있습니다.
+
+## 판정 정책
+
+현재 프로토타입은 설명 가능한 규칙 기반 판정을 사용합니다.
+
+1. 등록된 외출 시간이라면 `AWAY`
+2. 게이트웨이 하트비트가 30분 넘게 없다면 `DEVICE_CHECK_REQUIRED`
+3. 마지막 생활 신호가 2시간 이내라면 `NORMAL`
+4. 2시간 초과 4시간 미만이면 `OBSERVING`
+5. 4시간 이상이면 `CHECKING_RESIDENT`
+
+판정 결과에는 상태뿐 아니라 마지막 활동 시각, 경과시간, 판단 근거와 다음 조치가 포함됩니다. 실제 서비스에서는 수면시간, 개인별 생활 패턴, 요일, 외출·입원 일정과 기관별 대응 정책을 추가로 반영해야 합니다.
+
+## 프로젝트 구조
+
+```text
+.
+├── README.md
+├── SERVICE_PLAN.md             # 전체 서비스 기획서
+├── pyproject.toml
+├── senior_care/
+│   ├── __init__.py
+│   ├── __main__.py             # CLI 진입점
+│   ├── models.py               # 이벤트·판정 모델
+│   ├── risk.py                 # 규칙 기반 위험 판정
+│   └── simulator.py            # 가상 이벤트 시나리오
+└── tests/
+    ├── test_risk.py
+    └── test_simulator.py
+```
+
+## 데이터 예시
+
+```json
+{"event_id":"evt-0001","resident_id":"resident-001","device_id":"refrigerator-01","event_type":"REFRIGERATOR_DOOR_OPEN","occurred_at":"2026-08-10T08:12:00+09:00","device_health":"NORMAL"}
+```
+
+이벤트에는 실제 이름, 주소, 연락처와 같은 개인정보를 넣지 않습니다. 모든 식별자는 가상 값입니다.
+
+## 개발 로드맵
+
+- [x] 서비스 기획 및 위험 단계 정의
+- [x] 가상 센서 이벤트 생성기
+- [x] 규칙 기반 위험 판정과 단위 테스트
+- [ ] REST API 및 이벤트 저장소
+- [ ] 사회복지사용 모니터링 대시보드
+- [ ] AI 스피커 응답 시뮬레이션
+- [ ] 알림 수락·자동 승계 워크플로
+- [ ] 개인별 생활 패턴 보조 모델
+
+상세 기획은 [SERVICE_PLAN.md](./SERVICE_PLAN.md)에서 확인할 수 있습니다.
