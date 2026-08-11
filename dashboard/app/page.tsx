@@ -233,6 +233,30 @@ const workflowSteps = [
   { label: "안전 확인 완료", detail: "처리 이력 보존", channel: "완료" },
 ];
 
+type PatternProfile = {
+  status: "within" | "deviation" | "insufficient";
+  confidence: string;
+  sampleDays: number;
+  firstActivity: string;
+  lastActivity: string;
+  dailySignals: number;
+  typicalGap: number;
+  observeAfter: number;
+  currentInactive: number;
+  deviation: number;
+  insight: string;
+  weekdaySignals: number[];
+};
+
+const patternProfiles: Record<string, PatternProfile> = {
+  "resident-001": { status: "deviation", confidence: "높음", sampleDays: 21, firstActivity: "07:42", lastActivity: "21:15", dailySignals: 18, typicalGap: 65, observeAfter: 130, currentInactive: 260, deviation: 130, insight: "평소 활동 간격보다 2시간 10분 늦어 안전 확인이 필요합니다.", weekdaySignals: [17, 19, 18, 20, 16, 18, 17] },
+  "resident-002": { status: "deviation", confidence: "높음", sampleDays: 18, firstActivity: "07:18", lastActivity: "20:48", dailySignals: 15, typicalGap: 72, observeAfter: 144, currentInactive: 225, deviation: 81, insight: "평소 오전 활동 흐름보다 1시간 21분 지연되었습니다.", weekdaySignals: [14, 16, 15, 17, 15, 13, 16] },
+  "resident-003": { status: "insufficient", confidence: "낮음", sampleDays: 2, firstActivity: "—", lastActivity: "—", dailySignals: 0, typicalGap: 0, observeAfter: 0, currentInactive: 0, deviation: 0, insight: "게이트웨이 단절로 학습 가능한 데이터가 부족합니다.", weekdaySignals: [0, 0, 4, 0, 0, 3, 0] },
+  "resident-004": { status: "within", confidence: "중간", sampleDays: 11, firstActivity: "08:05", lastActivity: "22:02", dailySignals: 16, typicalGap: 74, observeAfter: 148, currentInactive: 138, deviation: 0, insight: "현재 무활동 시간은 개인별 평소 활동 범위 안에 있습니다.", weekdaySignals: [15, 17, 14, 18, 16, 15, 17] },
+  "resident-005": { status: "within", confidence: "높음", sampleDays: 24, firstActivity: "06:54", lastActivity: "21:28", dailySignals: 21, typicalGap: 52, observeAfter: 104, currentInactive: 12, deviation: 0, insight: "최근 생활 신호 흐름이 평소 패턴과 일치합니다.", weekdaySignals: [21, 23, 20, 22, 19, 24, 21] },
+  "resident-006": { status: "within", confidence: "높음", sampleDays: 20, firstActivity: "07:31", lastActivity: "20:56", dailySignals: 19, typicalGap: 58, observeAfter: 116, currentInactive: 24, deviation: 0, insight: "최근 생활 신호 흐름이 평소 패턴과 일치합니다.", weekdaySignals: [18, 20, 19, 21, 17, 20, 18] },
+};
+
 export default function Home() {
   const [filter, setFilter] = useState("all");
   const [selectedId, setSelectedId] = useState(residents[0].id);
@@ -245,6 +269,7 @@ export default function Home() {
   const [lastUpdate, setLastUpdate] = useState("12:20:18");
   const [workflowStage, setWorkflowStage] = useState(0);
   const [workflowNote, setWorkflowNote] = useState("무신호 기준을 넘어 안전 확인 사건이 생성되었습니다.");
+  const [apiPattern, setApiPattern] = useState<PatternProfile | null>(null);
   const eventSequence = useRef(0);
   const lastApiReceivedAt = useRef<string | null>(null);
   const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
@@ -262,6 +287,7 @@ export default function Home() {
   const selected =
     residents.find((resident) => resident.id === selectedId) ?? residents[0];
   const isAcknowledged = acknowledged.includes(selected.id);
+  const pattern = apiPattern ?? patternProfiles[selected.id];
 
   useEffect(() => {
     if (!isLive) return;
@@ -346,6 +372,50 @@ export default function Home() {
     return () => window.clearInterval(interval);
   }, [apiBaseUrl, isLive, scenario]);
 
+  useEffect(() => {
+    setApiPattern(null);
+    if (!apiBaseUrl) return;
+
+    async function loadPattern() {
+      try {
+        const response = await fetch(`${apiBaseUrl}/residents/${selectedId}/pattern`);
+        if (!response.ok) return;
+        const payload = await response.json() as {
+          status: "INSUFFICIENT_DATA" | "WITHIN_PATTERN" | "DEVIATION";
+          confidence: "INSUFFICIENT" | "LOW" | "MEDIUM" | "HIGH";
+          sample_days: number;
+          typical_first_activity: string | null;
+          typical_last_activity: string | null;
+          median_daily_signals: number | null;
+          typical_gap_minutes: number | null;
+          personalized_observe_after_minutes: number | null;
+          current_inactive_minutes: number | null;
+          deviation_minutes: number | null;
+          insight: string;
+        };
+        const fallback = patternProfiles[selectedId];
+        setApiPattern({
+          status: payload.status === "DEVIATION" ? "deviation" : payload.status === "WITHIN_PATTERN" ? "within" : "insufficient",
+          confidence: payload.confidence === "HIGH" ? "높음" : payload.confidence === "MEDIUM" ? "중간" : "낮음",
+          sampleDays: payload.sample_days,
+          firstActivity: payload.typical_first_activity ?? "—",
+          lastActivity: payload.typical_last_activity ?? "—",
+          dailySignals: payload.median_daily_signals ?? 0,
+          typicalGap: payload.typical_gap_minutes ?? 0,
+          observeAfter: payload.personalized_observe_after_minutes ?? 0,
+          currentInactive: payload.current_inactive_minutes ?? 0,
+          deviation: payload.deviation_minutes ?? 0,
+          insight: payload.insight,
+          weekdaySignals: fallback.weekdaySignals,
+        });
+      } catch {
+        // API 연결이 끊기면 포트폴리오용 가상 기준선을 유지합니다.
+      }
+    }
+
+    void loadPattern();
+  }, [apiBaseUrl, selectedId]);
+
   function acknowledgeResident() {
     if (!isAcknowledged) {
       setAcknowledged((current) => [...current, selected.id]);
@@ -396,12 +466,15 @@ export default function Home() {
           <a className="nav-item" href="#live-monitor">
             <span className="nav-symbol">03</span>실시간 신호
           </a>
+          <a className="nav-item" href="#patterns">
+            <span className="nav-symbol">04</span>생활 패턴
+          </a>
           <a className="nav-item" href="#incidents">
-            <span className="nav-symbol">04</span>확인 사건
+            <span className="nav-symbol">05</span>확인 사건
             <span className="nav-count">2</span>
           </a>
           <a className="nav-item" href="#devices">
-            <span className="nav-symbol">05</span>기기 상태
+            <span className="nav-symbol">06</span>기기 상태
           </a>
         </nav>
 
@@ -544,6 +617,67 @@ export default function Home() {
                 ))}
               </div>
             </div>
+          </div>
+        </section>
+
+        <section className="pattern-panel panel" id="patterns" aria-label="개인별 생활 패턴 분석">
+          <div className="pattern-heading">
+            <div>
+              <span className="eyebrow">Personal activity baseline</span>
+              <h2>개인별 생활 패턴 기준선</h2>
+              <p>고정 임계값을 대체하지 않고, 대상자별 평소 생활 흐름을 보조 근거로 제공합니다.</p>
+            </div>
+            <div className="pattern-person-picker" role="group" aria-label="패턴 대상자 선택">
+              {residents.slice(0, 6).map((resident) => (
+                <button
+                  key={`pattern-${resident.id}`}
+                  className={selectedId === resident.id ? "active" : ""}
+                  onClick={() => setSelectedId(resident.id)}
+                  aria-label={`${resident.name}님 생활 패턴 보기`}
+                >
+                  {resident.name.slice(0, 1)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pattern-layout">
+            <article className={`pattern-insight ${pattern.status}`}>
+              <div className="pattern-person">
+                <span className="detail-avatar">{selected.name.slice(0, 1)}</span>
+                <div><strong>{selected.name} 님</strong><p>{pattern.sampleDays}일 데이터 · 신뢰도 {pattern.confidence}</p></div>
+                <span className={`pattern-badge ${pattern.status}`}>
+                  {pattern.status === "deviation" ? "패턴 이탈" : pattern.status === "within" ? "평소 범위" : "학습 중"}
+                </span>
+              </div>
+              <blockquote>{pattern.insight}</blockquote>
+              <div className="gap-comparison">
+                <div><span>개인화 관찰 기준</span><strong>{pattern.observeAfter || "—"}<small>{pattern.observeAfter ? "분" : ""}</small></strong></div>
+                <div><span>현재 무활동</span><strong>{pattern.currentInactive || "—"}<small>{pattern.currentInactive ? "분" : ""}</small></strong></div>
+                <div className="gap-meter" aria-label="개인화 관찰 기준과 현재 무활동 비교">
+                  <span style={{ width: `${pattern.observeAfter ? Math.min(100, (pattern.currentInactive / pattern.observeAfter) * 60) : 0}%` }} />
+                  <i style={{ left: "60%" }} />
+                </div>
+              </div>
+            </article>
+
+            <article className="pattern-detail-card">
+              <div className="pattern-metrics">
+                <div><span>평소 활동 시작</span><strong>{pattern.firstActivity}</strong></div>
+                <div><span>평소 활동 종료</span><strong>{pattern.lastActivity}</strong></div>
+                <div><span>하루 중앙 신호량</span><strong>{pattern.dailySignals || "—"}<small>{pattern.dailySignals ? "건" : ""}</small></strong></div>
+                <div><span>평소 신호 간격</span><strong>{pattern.typicalGap || "—"}<small>{pattern.typicalGap ? "분" : ""}</small></strong></div>
+              </div>
+              <div className="weekly-heading"><strong>최근 요일별 생활 신호</strong><span>가상 학습 데이터</span></div>
+              <div className="weekly-bars">
+                {pattern.weekdaySignals.map((value, index) => (
+                  <div key={`${selected.id}-weekday-${index}`}>
+                    <span style={{ height: `${Math.max(5, (value / 24) * 100)}%` }} />
+                    <small>{["월", "화", "수", "목", "금", "토", "일"][index]}</small>
+                  </div>
+                ))}
+              </div>
+            </article>
           </div>
         </section>
 

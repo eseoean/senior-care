@@ -35,6 +35,8 @@ test("server-renders the senior-care dashboard", async () => {
   assert.match(html, /대상자 모니터링/);
   assert.match(html, /실시간 생활 신호/);
   assert.match(html, /최근 수신 이벤트/);
+  assert.match(html, /개인별 생활 패턴 기준선/);
+  assert.match(html, /개인화 관찰 기준/);
   assert.match(html, /가상 센서 이벤트가 2.4초마다 생성됩니다/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape|SkeletonPreview/);
 });
