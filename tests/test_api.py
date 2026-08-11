@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from senior_care.access import demo_login
 from senior_care.api.app import create_app
 
 
@@ -16,7 +17,14 @@ class ApiTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
         database_path = Path(self.temporary_directory.name) / "test.db"
-        self.client = TestClient(create_app(database_path))
+        self.app = create_app(database_path)
+        self.worker_token = demo_login("worker-seongbuk").token
+        self.guardian_token = demo_login("guardian-park").token
+        self.admin_token = demo_login("admin-demo").token
+        self.client = TestClient(
+            self.app,
+            headers={"Authorization": f"Bearer {self.worker_token}"},
+        )
 
     def tearDown(self) -> None:
         self.client.close()
@@ -27,6 +35,52 @@ class ApiTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_demo_login_returns_role_and_scope(self) -> None:
+        response = self.client.post(
+            "/auth/demo-login", json={"user_id": "guardian-park"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["role"], "GUARDIAN")
+        self.assertEqual(response.json()["resident_ids"], ["resident-001"])
+        self.assertTrue(response.json()["is_demo"])
+
+    def test_protected_endpoint_requires_demo_token(self) -> None:
+        self._post_event("evt-protected", "MOTION_DETECTED", 20)
+        with TestClient(self.app) as unauthenticated:
+            response = unauthenticated.get("/residents/resident-001/status")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.headers["www-authenticate"], "Bearer")
+
+    def test_guardian_cannot_access_unassigned_resident(self) -> None:
+        response = self.client.post(
+            "/events",
+            json={
+                **self._event_payload("evt-resident-002", "MOTION_DETECTED", 20),
+                "resident_id": "resident-002",
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+
+        forbidden = self.client.get(
+            "/residents/resident-002/status",
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+
+        self.assertEqual(forbidden.status_code, 403)
+
+    def test_guardian_cannot_change_away_schedule(self) -> None:
+        self._post_event("evt-guardian", "MOTION_DETECTED", 20)
+
+        response = self.client.post(
+            "/residents/resident-001/away",
+            json={"away_until": (NOW + timedelta(hours=1)).isoformat()},
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+
+        self.assertEqual(response.status_code, 403)
 
     def test_event_ingestion_is_idempotent_and_rejects_conflict(self) -> None:
         payload = self._event_payload("evt-1", "MOTION_DETECTED", 20)
@@ -179,7 +233,10 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(response.json()["personalized_observe_after_minutes"], 240)
 
     def test_unknown_resident_returns_not_found(self) -> None:
-        response = self.client.get("/residents/unknown/status")
+        response = self.client.get(
+            "/residents/unknown/status",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
 
         self.assertEqual(response.status_code, 404)
 

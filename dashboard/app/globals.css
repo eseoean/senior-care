@@ -346,6 +346,86 @@ button {
   cursor: default;
 }
 
+.access-demo {
+  max-width: 1480px;
+  min-height: 66px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 18px;
+  margin: 0 auto 17px;
+  padding: 11px 13px 11px 17px;
+  border: 1px solid #d9e4dd;
+  border-radius: 15px;
+  background: linear-gradient(90deg, #f7fbf8, #ffffff);
+}
+
+.access-demo-copy {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.demo-lock {
+  min-width: 40px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--forest-deep);
+  color: #d9ebdf;
+  font-size: 8px;
+  font-weight: 850;
+}
+
+.access-demo-copy strong { display: block; font-size: 10px; }
+.access-demo-copy p { margin: 4px 0 0; color: #7d8983; font-size: 8px; }
+
+.access-scope {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 14px;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.access-scope span {
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: #e2eee7;
+  color: #356b52;
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.access-scope b { font-size: 9px; }
+.access-scope small { color: #87918c; font-size: 8px; }
+
+.role-switcher {
+  display: grid;
+  gap: 4px;
+}
+
+.role-switcher > span {
+  color: #8a948f;
+  font-size: 7px;
+  font-weight: 750;
+}
+
+.role-switcher select {
+  min-width: 184px;
+  height: 35px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: white;
+  color: #4d5b54;
+  font-size: 9px;
+  font-weight: 700;
+}
+
 .summary-grid,
 .priority-banner,
 .content-grid {
@@ -885,6 +965,8 @@ button {
 .workflow-actions { display: flex; gap: 8px; margin-top: 14px; }
 .workflow-next { background: #d8ebdf !important; color: var(--forest-deep) !important; box-shadow: none !important; }
 .workflow-console .button.secondary { border-color: rgba(255, 255, 255, 0.16); background: transparent; color: rgba(255, 255, 255, 0.7); }
+.workflow-console .button:disabled { opacity: 0.42; cursor: not-allowed; transform: none; }
+.readonly-note { margin: 10px 0 0; color: rgba(255, 255, 255, 0.52); font-size: 8px; line-height: 1.5; }
 
 .live-heading {
   display: flex;
@@ -1665,6 +1747,8 @@ button {
   .priority-actions { grid-column: 2; }
   .workflow-layout { grid-template-columns: 1fr; }
   .pattern-layout { grid-template-columns: 1fr; }
+  .access-demo { grid-template-columns: 1fr auto; }
+  .access-scope { grid-column: 1 / -1; grid-row: 2; border: 0; padding: 0; }
 }
 
 @media (max-width: 680px) {
@@ -1687,6 +1771,9 @@ button {
   .workspace { padding: 22px 14px 40px; }
   .topbar { display: block; }
   .topbar-actions { margin-top: 18px; }
+  .access-demo { grid-template-columns: 1fr; padding: 14px; }
+  .access-scope { grid-column: 1; grid-row: auto; flex-wrap: wrap; }
+  .role-switcher select { width: 100%; }
   .summary-grid { gap: 9px; }
   .summary-card { min-height: 122px; padding: 17px; }
   .priority-banner { grid-template-columns: 1fr; }
