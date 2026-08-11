@@ -270,6 +270,20 @@ type AuditEntry = {
   detail: string;
 };
 
+type MonitoringRun = {
+  id: string;
+  time: string;
+  actorRole: DemoRole;
+  trigger: string;
+  residents: number;
+  normal: number;
+  observe: number;
+  checking: number;
+  device: number;
+  away: number;
+  incidents: number;
+};
+
 const auditActionLabels: Record<string, string> = {
   DEMO_LOGIN: "데모 역할 로그인",
   READ_STATUS: "안전 상태 조회",
@@ -281,6 +295,8 @@ const auditActionLabels: Record<string, string> = {
   RUN_EVALUATION: "안전 상태 평가",
   RUN_SPEAKER_CHECK: "AI 스피커 확인",
   RECORD_INCIDENT_RESPONSE: "사건 응답 기록",
+  RUN_MONITORING: "자동 모니터링 실행",
+  READ_MONITORING_RUNS: "자동 모니터링 이력 조회",
 };
 
 const roleProfiles: Record<DemoRole, {
@@ -291,10 +307,11 @@ const roleProfiles: Record<DemoRole, {
   region: string;
   residentIds: string[];
   canManageIncident: boolean;
+  canRunMonitoring: boolean;
 }> = {
-  worker: { userId: "worker-seongbuk", name: "서지현 사회복지사", shortName: "서", roleLabel: "사회복지사", region: "성북구 2권역", residentIds: ["resident-001", "resident-002", "resident-003", "resident-004"], canManageIncident: true },
-  guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false },
-  admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true },
+  worker: { userId: "worker-seongbuk", name: "서지현 사회복지사", shortName: "서", roleLabel: "사회복지사", region: "성북구 2권역", residentIds: ["resident-001", "resident-002", "resident-003", "resident-004"], canManageIncident: true, canRunMonitoring: true },
+  guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false, canRunMonitoring: false },
+  admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true, canRunMonitoring: true },
 };
 
 const initialAuditLogs: AuditEntry[] = [
@@ -303,6 +320,12 @@ const initialAuditLogs: AuditEntry[] = [
   { id: "audit-3", time: "12:18:42", actorRole: "admin", actor: "안심결 운영관리자", action: "확인 사건 조회", resource: "전체 권역", outcome: "allowed", detail: "운영 점검" },
   { id: "audit-4", time: "12:17:36", actorRole: "worker", actor: "서지현 사회복지사", action: "AI 스피커 확인", resource: "INC-DEMO-001", outcome: "allowed", detail: "1차 안전 확인 실행" },
   { id: "audit-5", time: "12:16:04", actorRole: "guardian", actor: "박은정 보호자", action: "외출 일정 변경", resource: "김영자 님", outcome: "denied", detail: "보호자 역할에는 변경 권한 없음" },
+];
+
+const initialMonitoringRuns: MonitoringRun[] = [
+  { id: "run-demo-003", time: "12:20:00", actorRole: "worker", trigger: "5분 주기 시뮬레이션", residents: 4, normal: 0, observe: 2, checking: 1, device: 1, away: 0, incidents: 1 },
+  { id: "run-demo-002", time: "12:15:00", actorRole: "worker", trigger: "5분 주기 시뮬레이션", residents: 4, normal: 1, observe: 2, checking: 0, device: 1, away: 0, incidents: 0 },
+  { id: "run-demo-001", time: "12:10:00", actorRole: "admin", trigger: "관리자 수동 실행", residents: 6, normal: 3, observe: 1, checking: 1, device: 1, away: 0, incidents: 1 },
 ];
 
 export default function Home() {
@@ -321,6 +344,8 @@ export default function Home() {
   const [apiPattern, setApiPattern] = useState<PatternProfile | null>(null);
   const [apiToken, setApiToken] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(initialAuditLogs);
+  const [monitoringRuns, setMonitoringRuns] = useState<MonitoringRun[]>(initialMonitoringRuns);
+  const [monitoringBusy, setMonitoringBusy] = useState(false);
   const eventSequence = useRef(0);
   const lastApiReceivedAt = useRef<string | null>(null);
   const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
@@ -354,6 +379,10 @@ export default function Home() {
     ? auditLogs
     : auditLogs.filter((log) => log.actorRole === demoRole);
   const deniedAuditCount = visibleAuditLogs.filter((log) => log.outcome === "denied").length;
+  const visibleMonitoringRuns = demoRole === "admin"
+    ? monitoringRuns
+    : monitoringRuns.filter((run) => run.actorRole === demoRole);
+  const latestMonitoringRun = visibleMonitoringRuns[0];
 
   useEffect(() => {
     if (!access.residentIds.includes(selectedId)) {
@@ -566,6 +595,51 @@ export default function Home() {
     return () => window.clearInterval(interval);
   }, [apiBaseUrl, apiToken]);
 
+  useEffect(() => {
+    if (!apiBaseUrl || !apiToken || !access.canRunMonitoring) return;
+
+    async function loadMonitoringRuns() {
+      try {
+        const response = await fetch(`${apiBaseUrl}/monitoring/runs?limit=6`, {
+          headers: { Authorization: `Bearer ${apiToken}` },
+        });
+        if (!response.ok) return;
+        const payload = await response.json() as {
+          runs: Array<{
+            run_id: string;
+            triggered_by: string;
+            trigger_type: string;
+            evaluated_at: string;
+            resident_count: number;
+            normal_count: number;
+            observing_count: number;
+            checking_count: number;
+            device_check_count: number;
+            away_count: number;
+            incidents_created: number;
+          }>;
+        };
+        setMonitoringRuns(payload.runs.map((run) => ({
+          id: run.run_id,
+          time: new Date(run.evaluated_at).toLocaleTimeString("ko-KR", { hour12: false }),
+          actorRole: run.triggered_by === "admin-demo" || run.triggered_by === "system-monitor" ? "admin" : "worker",
+          trigger: run.trigger_type === "MANUAL_API" ? "대시보드 수동 실행" : "자동 실행",
+          residents: run.resident_count,
+          normal: run.normal_count,
+          observe: run.observing_count,
+          checking: run.checking_count,
+          device: run.device_check_count,
+          away: run.away_count,
+          incidents: run.incidents_created,
+        })));
+      } catch {
+        // API 미연결 시 자동 모니터링 시연 이력을 유지합니다.
+      }
+    }
+
+    void loadMonitoringRuns();
+  }, [access.canRunMonitoring, apiBaseUrl, apiToken]);
+
   function recordLocalAudit(action: string, resource: string, detail: string) {
     if (apiBaseUrl) return;
     const now = new Date();
@@ -579,6 +653,63 @@ export default function Home() {
       outcome: "allowed",
       detail,
     }, ...current].slice(0, 30));
+  }
+
+  async function runMonitoringNow() {
+    if (!access.canRunMonitoring || monitoringBusy) return;
+    setMonitoringBusy(true);
+    try {
+      if (apiBaseUrl && apiToken) {
+        const response = await fetch(`${apiBaseUrl}/monitoring/runs`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiToken}` },
+        });
+        if (!response.ok) return;
+        const run = await response.json() as {
+          run_id: string;
+          evaluated_at: string;
+          resident_count: number;
+          normal_count: number;
+          observing_count: number;
+          checking_count: number;
+          device_check_count: number;
+          away_count: number;
+          incidents_created: number;
+        };
+        setMonitoringRuns((current) => [{
+          id: run.run_id,
+          time: new Date(run.evaluated_at).toLocaleTimeString("ko-KR", { hour12: false }),
+          actorRole: demoRole,
+          trigger: "대시보드 수동 실행",
+          residents: run.resident_count,
+          normal: run.normal_count,
+          observe: run.observing_count,
+          checking: run.checking_count,
+          device: run.device_check_count,
+          away: run.away_count,
+          incidents: run.incidents_created,
+        }, ...current].slice(0, 8));
+      } else {
+        const now = new Date();
+        const run: MonitoringRun = {
+          id: `run-local-${now.getTime()}`,
+          time: now.toLocaleTimeString("ko-KR", { hour12: false }),
+          actorRole: demoRole,
+          trigger: "포트폴리오 수동 시연",
+          residents: scopedResidents.length,
+          normal: normalCount,
+          observe: scopedResidents.filter((resident) => ["check", "observe"].includes(resident.statusKey)).length,
+          checking: urgentCount,
+          device: scopedResidents.filter((resident) => resident.statusKey === "device").length,
+          away: 0,
+          incidents: urgentCount,
+        };
+        setMonitoringRuns((current) => [run, ...current].slice(0, 8));
+        recordLocalAudit("자동 모니터링 실행", run.id, `대상자 ${run.residents}명 평가 · 사건 ${run.incidents}건 생성`);
+      }
+    } finally {
+      setMonitoringBusy(false);
+    }
   }
 
   function acknowledgeResident() {
@@ -645,6 +776,9 @@ export default function Home() {
           </a>
           <a className="nav-item" href="#audit-logs">
             <span className="nav-symbol">07</span>감사 로그
+          </a>
+          <a className="nav-item" href="#automatic-monitoring">
+            <span className="nav-symbol">08</span>자동 평가
           </a>
         </nav>
 
@@ -741,6 +875,75 @@ export default function Home() {
             </button>
             <button className="button secondary" onClick={() => setSelectedId("resident-001")}>상세 보기</button>
           </div>
+        </section>
+
+        <section className="monitoring-panel panel" id="automatic-monitoring" aria-label="자동 안전 모니터링">
+          <div className="monitoring-heading">
+            <div>
+              <span className="eyebrow">Automatic safety evaluation</span>
+              <div className="monitoring-title-line">
+                <h2>자동 안전 모니터링</h2>
+                <span className="monitoring-health"><i /> 실행기 정상</span>
+              </div>
+              <p>등록된 대상자를 한 번에 평가하고 위험 상태와 새 확인 사건을 실행 이력으로 남깁니다.</p>
+            </div>
+            <button
+              className="button monitoring-run-button"
+              onClick={() => void runMonitoringNow()}
+              disabled={!access.canRunMonitoring || monitoringBusy}
+            >
+              {monitoringBusy ? "평가 중…" : access.canRunMonitoring ? "지금 전체 평가" : "실행 권한 없음"}
+            </button>
+          </div>
+
+          {latestMonitoringRun ? (
+            <div className="monitoring-layout">
+              <article className="monitoring-latest">
+                <div className="monitoring-run-meta">
+                  <span>최근 실행</span>
+                  <time>{latestMonitoringRun.time}</time>
+                  <b>완료</b>
+                </div>
+                <div className="monitoring-total">
+                  <span>평가 대상</span>
+                  <strong>{latestMonitoringRun.residents}<small>명</small></strong>
+                  <p>{latestMonitoringRun.trigger}</p>
+                </div>
+                <div className="monitoring-status-grid">
+                  <div className="normal"><span>정상</span><strong>{latestMonitoringRun.normal}</strong></div>
+                  <div className="observe"><span>관찰</span><strong>{latestMonitoringRun.observe}</strong></div>
+                  <div className="checking"><span>본인 확인</span><strong>{latestMonitoringRun.checking}</strong></div>
+                  <div className="device"><span>기기 점검</span><strong>{latestMonitoringRun.device}</strong></div>
+                  <div className="away"><span>외출</span><strong>{latestMonitoringRun.away}</strong></div>
+                </div>
+                <div className="monitoring-incident-result">
+                  <span className={latestMonitoringRun.incidents > 0 ? "created" : "none"}>사건</span>
+                  <strong>새 확인 사건 {latestMonitoringRun.incidents}건</strong>
+                  <p>{latestMonitoringRun.incidents > 0 ? "중복 사건은 만들지 않고 기존 열린 사건을 재사용합니다." : "새로 생성할 확인 사건이 없습니다."}</p>
+                </div>
+              </article>
+
+              <aside className="monitoring-history">
+                <div className="monitoring-history-heading"><strong>최근 실행 이력</strong><span>SQLite 저장</span></div>
+                <ol>
+                  {visibleMonitoringRuns.slice(0, 4).map((run, index) => (
+                    <li key={run.id}>
+                      <span className={index === 0 ? "run-dot current" : "run-dot"} />
+                      <time>{run.time}</time>
+                      <div><strong>{run.residents}명 평가 완료</strong><p>{run.trigger}</p></div>
+                      <span className={run.incidents > 0 ? "incident-count active" : "incident-count"}>사건 {run.incidents}</span>
+                    </li>
+                  ))}
+                </ol>
+                <p className="monitoring-note">운영 환경에서는 외부 스케줄러가 5분마다 CLI 또는 API를 호출하도록 연결할 수 있습니다.</p>
+              </aside>
+            </div>
+          ) : (
+            <div className="monitoring-locked">
+              <strong>보호자 역할은 자동 평가를 실행하거나 운영 이력을 조회할 수 없습니다.</strong>
+              <p>연결된 가족의 안전 상태와 본인 확인 요청만 확인할 수 있습니다.</p>
+            </div>
+          )}
         </section>
 
         <section className="live-monitor panel" id="live-monitor" aria-label="실시간 생활 신호">

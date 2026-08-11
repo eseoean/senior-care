@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from senior_care.access import DemoIdentity, authenticate, demo_login
 from senior_care.models import Event, RiskStatus
+from senior_care.monitoring import run_monitoring
 from senior_care.patterns import analyze_pattern
 from senior_care.repository import DuplicateEventError, SQLiteRepository
 from senior_care.risk import assess_risk
@@ -31,6 +32,8 @@ from .schemas import (
     IncidentResponseCreate,
     IncidentResponseRead,
     LiveEventsRead,
+    MonitoringRunListRead,
+    MonitoringRunRead,
     PatternRead,
     ResidentEventsRead,
     SpeakerCheckCreate,
@@ -431,6 +434,75 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
             )
         ]
         return AuditLogListRead(logs=logs, count=len(logs))
+
+    @application.post("/monitoring/runs", response_model=MonitoringRunRead)
+    def create_monitoring_run(
+        request: Request,
+        at: Optional[datetime] = None,
+    ) -> MonitoringRunRead:
+        identity = _identity(request)
+        _require_permission(
+            request,
+            identity,
+            "EVALUATE_RESIDENT",
+            "MONITORING_SCOPE",
+            identity.region,
+        )
+        repository = _repository(request)
+        evaluated_at = _evaluation_time(at)
+        resident_ids = [
+            resident_id
+            for resident_id in repository.list_resident_ids()
+            if identity.can_access_resident(resident_id)
+        ]
+        run = run_monitoring(
+            repository,
+            evaluated_at,
+            triggered_by=identity.user_id,
+            trigger_type="MANUAL_API",
+            resident_ids=resident_ids,
+        )
+        _record_audit(
+            request,
+            identity,
+            "RUN_MONITORING",
+            "MONITORING_RUN",
+            run["run_id"],
+            detail=(
+                f"residents={run['resident_count']};"
+                f"incidents_created={run['incidents_created']}"
+            ),
+        )
+        return MonitoringRunRead(**run)
+
+    @application.get("/monitoring/runs", response_model=MonitoringRunListRead)
+    def monitoring_run_list(
+        request: Request,
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> MonitoringRunListRead:
+        identity = _identity(request)
+        _require_permission(
+            request,
+            identity,
+            "EVALUATE_RESIDENT",
+            "MONITORING_SCOPE",
+            identity.region,
+        )
+        repository = _repository(request)
+        actor_filter = None if identity.role.value == "ADMIN" else identity.user_id
+        runs = []
+        for row in repository.list_monitoring_runs(actor_filter, limit):
+            row["results"] = repository.list_monitoring_results(row["run_id"])
+            runs.append(MonitoringRunRead(**row))
+        _record_audit(
+            request,
+            identity,
+            "READ_MONITORING_RUNS",
+            "MONITORING_SCOPE",
+            identity.region,
+            detail=f"returned={len(runs)}",
+        )
+        return MonitoringRunListRead(runs=runs, count=len(runs))
 
     return application
 
