@@ -8,6 +8,7 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 
+from senior_care.access import DemoIdentity, authenticate, demo_login
 from senior_care.models import Event, RiskStatus
 from senior_care.patterns import analyze_pattern
 from senior_care.repository import DuplicateEventError, SQLiteRepository
@@ -16,6 +17,8 @@ from senior_care.risk import assess_risk
 from .schemas import (
     AwayCreate,
     AwayRead,
+    DemoLoginCreate,
+    DemoSessionRead,
     EvaluationRead,
     EventAccepted,
     EventCreate,
@@ -50,7 +53,7 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         CORSMiddleware,
         allow_origins=allowed_origins,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "Authorization"],
     )
     repository = SQLiteRepository(database_path)
     repository.initialize()
@@ -59,6 +62,17 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
     @application.get("/health")
     def health() -> dict:
         return {"status": "ok"}
+
+    @application.post("/auth/demo-login", response_model=DemoSessionRead)
+    def create_demo_session(payload: DemoLoginCreate) -> DemoSessionRead:
+        identity = demo_login(payload.user_id)
+        if identity is None:
+            raise HTTPException(status_code=404, detail="demo user not found")
+        return _session_read(identity)
+
+    @application.get("/auth/me", response_model=DemoSessionRead)
+    def current_demo_session(request: Request) -> DemoSessionRead:
+        return _session_read(_identity(request))
 
     @application.post(
         "/events",
@@ -91,9 +105,11 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
     ) -> LiveEventsRead:
         if after is not None:
             after = _evaluation_time(after)
+        identity = _identity(request)
         events = [
             EventRead(**row)
             for row in _repository(request).list_recent_events(after=after, limit=limit)
+            if identity.can_access_resident(row["resident_id"])
         ]
         return LiveEventsRead(events=events, count=len(events))
 
@@ -107,6 +123,7 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         limit: int = Query(default=100, ge=1, le=500),
     ) -> ResidentEventsRead:
         repository = _repository(request)
+        _authorize_resident(request, resident_id)
         _require_resident(repository, resident_id)
         events = [EventRead(**row) for row in repository.list_events(resident_id, limit)]
         return ResidentEventsRead(resident_id=resident_id, events=events)
@@ -121,6 +138,7 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         at: Optional[datetime] = None,
     ) -> StatusRead:
         repository = _repository(request)
+        _authorize_resident(request, resident_id)
         _require_resident(repository, resident_id)
         evaluated_at = _evaluation_time(at)
         return _status_read(repository, resident_id, evaluated_at)
@@ -135,6 +153,7 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         at: Optional[datetime] = None,
     ) -> PatternRead:
         repository = _repository(request)
+        _authorize_resident(request, resident_id)
         _require_resident(repository, resident_id)
         evaluated_at = _evaluation_time(at)
         baseline = analyze_pattern(repository.domain_events(resident_id), evaluated_at)
@@ -152,6 +171,8 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         resident_id: str, payload: AwayCreate, request: Request
     ) -> AwayRead:
         repository = _repository(request)
+        identity = _authorize_resident(request, resident_id)
+        _require_permission(identity, "EVALUATE_RESIDENT")
         repository.set_away_until(resident_id, payload.away_until)
         return AwayRead(resident_id=resident_id, away_until=payload.away_until)
 
@@ -165,6 +186,8 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         at: Optional[datetime] = None,
     ) -> EvaluationRead:
         repository = _repository(request)
+        identity = _authorize_resident(request, resident_id)
+        _require_permission(identity, "EVALUATE_RESIDENT")
         _require_resident(repository, resident_id)
         evaluated_at = _evaluation_time(at)
         assessment = assess_risk(
@@ -187,6 +210,7 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         incident = _repository(request).get_incident(incident_id)
         if incident is None:
             raise HTTPException(status_code=404, detail="incident not found")
+        _authorize_resident(request, incident["resident_id"])
         return IncidentRead(**incident)
 
     @application.get("/incidents", response_model=IncidentListRead)
@@ -197,9 +221,11 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
     ) -> IncidentListRead:
         if status_filter not in {None, "OPEN", "RESOLVED_SAFE", "ESCALATED"}:
             raise HTTPException(status_code=422, detail="invalid incident status")
+        identity = _identity(request)
         incidents = [
             IncidentRead(**row)
             for row in _repository(request).list_incidents(status_filter, limit)
+            if identity.can_access_resident(row["resident_id"])
         ]
         return IncidentListRead(incidents=incidents, count=len(incidents))
 
@@ -211,6 +237,7 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         incident = repository.get_incident(incident_id)
         if incident is None:
             raise HTTPException(status_code=404, detail="incident not found")
+        _authorize_resident(request, incident["resident_id"])
         return IncidentActivityRead(
             incident=IncidentRead(**incident),
             responses=repository.list_incident_responses(incident_id),
@@ -230,6 +257,11 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         incident = repository.get_incident(incident_id)
         if incident is None:
             raise HTTPException(status_code=404, detail="incident not found")
+        identity = _authorize_resident(request, incident["resident_id"])
+        if not (
+            identity.can("MANAGE_INCIDENT") or identity.can("RESPOND_INCIDENT")
+        ):
+            raise HTTPException(status_code=403, detail="permission denied")
         if incident["status"] != "OPEN":
             raise HTTPException(status_code=409, detail="incident is already closed")
         result = repository.add_incident_response(
@@ -254,6 +286,8 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         incident = repository.get_incident(incident_id)
         if incident is None:
             raise HTTPException(status_code=404, detail="incident not found")
+        identity = _authorize_resident(request, incident["resident_id"])
+        _require_permission(identity, "MANAGE_INCIDENT")
         if incident["status"] != "OPEN":
             raise HTTPException(status_code=409, detail="incident is already closed")
 
@@ -298,6 +332,42 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
 
 def _repository(request: Request) -> SQLiteRepository:
     return request.app.state.repository
+
+
+def _identity(request: Request) -> DemoIdentity:
+    identity = authenticate(request.headers.get("Authorization"))
+    if identity is None:
+        raise HTTPException(
+            status_code=401,
+            detail="valid demo bearer token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return identity
+
+
+def _authorize_resident(request: Request, resident_id: str) -> DemoIdentity:
+    identity = _identity(request)
+    if not identity.can_access_resident(resident_id):
+        raise HTTPException(status_code=403, detail="resident access denied")
+    return identity
+
+
+def _require_permission(identity: DemoIdentity, permission: str) -> None:
+    if not identity.can(permission):
+        raise HTTPException(status_code=403, detail="permission denied")
+
+
+def _session_read(identity: DemoIdentity) -> DemoSessionRead:
+    return DemoSessionRead(
+        token=identity.token,
+        user_id=identity.user_id,
+        name=identity.name,
+        role=identity.role,
+        region=identity.region,
+        resident_ids=list(identity.resident_ids),
+        permissions=list(identity.permissions),
+        is_demo=True,
+    )
 
 
 def _require_resident(repository: SQLiteRepository, resident_id: str) -> None:

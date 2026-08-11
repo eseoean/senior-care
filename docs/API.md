@@ -13,6 +13,35 @@ uvicorn senior_care.api.app:app --reload
 
 로컬 서버를 실행하면 `http://127.0.0.1:8000/docs`에서 모든 스키마와 API를 직접 호출할 수 있습니다.
 
+## 데모 인증과 권한
+
+포트폴리오에서 서버 측 권한 검사를 시연하기 위해 고정된 데모 계정을 제공합니다. 실제 비밀번호 인증이나 운영용 토큰이 아닙니다.
+
+### `POST /auth/demo-login`
+
+```json
+{ "user_id": "worker-seongbuk" }
+```
+
+지원 계정:
+
+- `worker-seongbuk`: 성북구 2권역의 `resident-001`~`004` 조회·평가·사건 처리
+- `guardian-park`: 연결 가족 `resident-001` 조회와 안전 응답 기록
+- `admin-demo`: 전체 대상자와 모든 데모 권한
+
+응답의 `token`을 보호된 API에 전달합니다.
+
+```bash
+curl http://127.0.0.1:8000/residents/resident-001/status \
+  -H "Authorization: Bearer demo-token-worker-seongbuk"
+```
+
+토큰이 없거나 잘못되면 `401`, 허용되지 않은 대상자나 작업이면 `403`을 반환합니다. 이벤트 수신 `POST /events`와 상태 점검 `GET /health`는 가상 기기 연동 시연을 위해 인증 대상에서 제외했습니다.
+
+### `GET /auth/me`
+
+현재 데모 계정의 역할, 권역, 접근 가능한 대상자 ID와 권한 목록을 반환합니다.
+
 ## 시간 형식
 
 모든 시각은 ISO 8601 형식을 사용하고 시간대 오프셋을 반드시 포함합니다.

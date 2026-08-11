@@ -257,7 +257,24 @@ const patternProfiles: Record<string, PatternProfile> = {
   "resident-006": { status: "within", confidence: "높음", sampleDays: 20, firstActivity: "07:31", lastActivity: "20:56", dailySignals: 19, typicalGap: 58, observeAfter: 116, currentInactive: 24, deviation: 0, insight: "최근 생활 신호 흐름이 평소 패턴과 일치합니다.", weekdaySignals: [18, 20, 19, 21, 17, 20, 18] },
 };
 
+type DemoRole = "worker" | "guardian" | "admin";
+
+const roleProfiles: Record<DemoRole, {
+  userId: string;
+  name: string;
+  shortName: string;
+  roleLabel: string;
+  region: string;
+  residentIds: string[];
+  canManageIncident: boolean;
+}> = {
+  worker: { userId: "worker-seongbuk", name: "서지현 사회복지사", shortName: "서", roleLabel: "사회복지사", region: "성북구 2권역", residentIds: ["resident-001", "resident-002", "resident-003", "resident-004"], canManageIncident: true },
+  guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false },
+  admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true },
+};
+
 export default function Home() {
+  const [demoRole, setDemoRole] = useState<DemoRole>("worker");
   const [filter, setFilter] = useState("all");
   const [selectedId, setSelectedId] = useState(residents[0].id);
   const [acknowledged, setAcknowledged] = useState<string[]>([]);
@@ -270,24 +287,64 @@ export default function Home() {
   const [workflowStage, setWorkflowStage] = useState(0);
   const [workflowNote, setWorkflowNote] = useState("무신호 기준을 넘어 안전 확인 사건이 생성되었습니다.");
   const [apiPattern, setApiPattern] = useState<PatternProfile | null>(null);
+  const [apiToken, setApiToken] = useState<string | null>(null);
   const eventSequence = useRef(0);
   const lastApiReceivedAt = useRef<string | null>(null);
   const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
 
+  const access = roleProfiles[demoRole];
+  const scopedResidents = useMemo(
+    () => residents.filter((resident) => access.residentIds.includes(resident.id)),
+    [access.residentIds],
+  );
   const filteredResidents = useMemo(() => {
-    if (filter === "all") return residents;
+    if (filter === "all") return scopedResidents;
     if (filter === "attention") {
-      return residents.filter((resident) =>
+      return scopedResidents.filter((resident) =>
         ["urgent", "check", "device"].includes(resident.statusKey),
       );
     }
-    return residents.filter((resident) => resident.statusKey === filter);
-  }, [filter]);
+    return scopedResidents.filter((resident) => resident.statusKey === filter);
+  }, [filter, scopedResidents]);
 
   const selected =
-    residents.find((resident) => resident.id === selectedId) ?? residents[0];
+    scopedResidents.find((resident) => resident.id === selectedId) ?? scopedResidents[0];
   const isAcknowledged = acknowledged.includes(selected.id);
   const pattern = apiPattern ?? patternProfiles[selected.id];
+  const visibleLiveEvents = liveEvents.filter((event) =>
+    access.residentIds.includes(event.residentId),
+  );
+  const urgentCount = scopedResidents.filter((resident) => resident.statusKey === "urgent").length;
+  const attentionCount = scopedResidents.filter((resident) => ["check", "observe", "device"].includes(resident.statusKey)).length;
+  const normalCount = scopedResidents.filter((resident) => resident.statusKey === "normal").length;
+
+  useEffect(() => {
+    if (!access.residentIds.includes(selectedId)) {
+      setSelectedId(access.residentIds[0]);
+    }
+  }, [access.residentIds, selectedId]);
+
+  useEffect(() => {
+    setApiToken(null);
+    if (!apiBaseUrl) return;
+
+    async function loginDemoRole() {
+      try {
+        const response = await fetch(`${apiBaseUrl}/auth/demo-login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_id: access.userId }),
+        });
+        if (!response.ok) return;
+        const payload = await response.json() as { token: string };
+        setApiToken(payload.token);
+      } catch {
+        // API 미연결 상태에서는 화면 내 가상 권한만 적용합니다.
+      }
+    }
+
+    void loginDemoRole();
+  }, [access.userId, apiBaseUrl]);
 
   useEffect(() => {
     if (!isLive) return;
@@ -307,7 +364,9 @@ export default function Home() {
       const query = new URLSearchParams({ limit: "20" });
       if (lastApiReceivedAt.current) query.set("after", lastApiReceivedAt.current);
       try {
-        const response = await fetch(`${apiBaseUrl}/events?${query.toString()}`);
+        const response = await fetch(`${apiBaseUrl}/events?${query.toString()}`, {
+          headers: apiToken ? { Authorization: `Bearer ${apiToken}` } : {},
+        });
         if (!response.ok) return;
         const payload = await response.json() as {
           events: Array<{
@@ -343,10 +402,12 @@ export default function Home() {
 
     function emitVirtualEvent() {
       const available = eventTemplates.filter((event) => {
+        if (!access.residentIds.includes(event.residentId)) return false;
         if (scenario === "normal") return event.tone === "normal";
         if (scenario === "watch") return event.tone !== "urgent";
         return true;
       });
+      if (available.length === 0) return;
       const template = available[eventSequence.current % available.length];
       const resident = residents.find((entry) => entry.id === template.residentId);
       const now = new Date();
@@ -370,7 +431,7 @@ export default function Home() {
 
     const interval = window.setInterval(emitVirtualEvent, 2400);
     return () => window.clearInterval(interval);
-  }, [apiBaseUrl, isLive, scenario]);
+  }, [access.residentIds, apiBaseUrl, apiToken, isLive, scenario]);
 
   useEffect(() => {
     setApiPattern(null);
@@ -378,7 +439,10 @@ export default function Home() {
 
     async function loadPattern() {
       try {
-        const response = await fetch(`${apiBaseUrl}/residents/${selectedId}/pattern`);
+        if (!apiToken) return;
+        const response = await fetch(`${apiBaseUrl}/residents/${selectedId}/pattern`, {
+          headers: { Authorization: `Bearer ${apiToken}` },
+        });
         if (!response.ok) return;
         const payload = await response.json() as {
           status: "INSUFFICIENT_DATA" | "WITHIN_PATTERN" | "DEVIATION";
@@ -414,7 +478,7 @@ export default function Home() {
     }
 
     void loadPattern();
-  }, [apiBaseUrl, selectedId]);
+  }, [apiBaseUrl, apiToken, selectedId]);
 
   function acknowledgeResident() {
     if (!isAcknowledged) {
@@ -471,7 +535,7 @@ export default function Home() {
           </a>
           <a className="nav-item" href="#incidents">
             <span className="nav-symbol">05</span>확인 사건
-            <span className="nav-count">2</span>
+            <span className="nav-count">{urgentCount}</span>
           </a>
           <a className="nav-item" href="#devices">
             <span className="nav-symbol">06</span>기기 상태
@@ -481,17 +545,17 @@ export default function Home() {
         <div className="sidebar-spacer" />
 
         <div className="coverage-card">
-          <span className="eyebrow light">오늘의 관리 현황</span>
-          <strong>24명 중 22명 확인</strong>
-          <div className="coverage-bar"><span /></div>
-          <p>확인이 필요한 2명을 먼저 살펴보세요.</p>
+          <span className="eyebrow light">현재 접근 범위</span>
+          <strong>{access.region}</strong>
+          <div className="coverage-bar"><span style={{ width: `${Math.max(18, (scopedResidents.length / residents.length) * 100)}%` }} /></div>
+          <p>{scopedResidents.length}명의 가상 대상자 정보가 허용되었습니다.</p>
         </div>
 
         <div className="profile">
-          <span className="avatar">서</span>
+          <span className="avatar">{access.shortName}</span>
           <div>
-            <strong>서지현 사회복지사</strong>
-            <span>성북구 2권역</span>
+            <strong>{access.name}</strong>
+            <span>{access.region}</span>
           </div>
           <button aria-label="내 정보 열기">•••</button>
         </div>
@@ -501,8 +565,8 @@ export default function Home() {
         <header className="topbar">
           <div>
             <p className="eyebrow">2026년 8월 10일 월요일</p>
-            <h1>안녕하세요, 서지현님</h1>
-            <p className="intro">오늘도 위험 신호가 있는 대상자부터 확인해 주세요.</p>
+            <h1>안녕하세요, {access.name}님</h1>
+            <p className="intro">현재 허용된 범위에서 위험 신호가 있는 대상자부터 확인해 주세요.</p>
           </div>
           <div className="topbar-actions">
             <button className={isLive ? "live-chip" : "live-chip paused"} onClick={() => setIsLive((current) => !current)}>
@@ -512,25 +576,45 @@ export default function Home() {
           </div>
         </header>
 
+        <section className="access-demo" aria-label="포트폴리오 데모 역할 전환">
+          <div className="access-demo-copy">
+            <span className="demo-lock" aria-hidden="true">권한</span>
+            <div><strong>역할·담당 범위 시뮬레이션</strong><p>포트폴리오용 데모 토큰이며 실제 운영 인증이 아닙니다.</p></div>
+          </div>
+          <div className="access-scope">
+            <span>{access.roleLabel}</span>
+            <b>{access.region}</b>
+            <small>대상자 {scopedResidents.length}명</small>
+          </div>
+          <label className="role-switcher">
+            <span>데모 역할</span>
+            <select value={demoRole} onChange={(event) => setDemoRole(event.target.value as DemoRole)}>
+              <option value="worker">사회복지사 · 담당 권역</option>
+              <option value="guardian">보호자 · 연결 가족</option>
+              <option value="admin">관리자 · 전체 권역</option>
+            </select>
+          </label>
+        </section>
+
         <section className="summary-grid" aria-label="오늘의 상태 요약">
           <article className="summary-card total">
             <div className="summary-top"><span>관리 대상</span><span className="mini-mark">전체</span></div>
-            <strong>24<small>명</small></strong>
-            <p>담당 권역 등록 대상자</p>
+            <strong>{scopedResidents.length}<small>명</small></strong>
+            <p>현재 역할에서 접근 가능</p>
           </article>
           <article className="summary-card urgent-card">
             <div className="summary-top"><span>긴급 확인</span><span className="pulse-dot" /></div>
-            <strong>1<small>명</small></strong>
+            <strong>{urgentCount}<small>명</small></strong>
             <p>즉시 확인이 필요합니다</p>
           </article>
           <article className="summary-card check-card">
             <div className="summary-top"><span>확인·관찰</span><span className="mini-mark amber">주의</span></div>
-            <strong>4<small>명</small></strong>
+            <strong>{attentionCount}<small>명</small></strong>
             <p>기준시간에 근접했습니다</p>
           </article>
           <article className="summary-card normal-card">
             <div className="summary-top"><span>정상</span><span className="mini-mark green">안정</span></div>
-            <strong>18<small>명</small></strong>
+            <strong>{normalCount}<small>명</small></strong>
             <p>생활 신호가 확인됐습니다</p>
           </article>
         </section>
@@ -603,11 +687,11 @@ export default function Home() {
 
             <div className="event-feed-card">
               <div className="feed-heading">
-                <div><strong>최근 수신 이벤트</strong><span>{liveEvents.length}건 표시</span></div>
+                <div><strong>최근 수신 이벤트</strong><span>{visibleLiveEvents.length}건 표시</span></div>
                 <span className="feed-source">{apiBaseUrl ? "API" : "SIMULATION"}</span>
               </div>
               <div className="event-feed" aria-live="polite">
-                {liveEvents.map((event) => (
+                {visibleLiveEvents.map((event) => (
                   <button key={event.id} className="feed-row" onClick={() => setSelectedId(event.residentId)}>
                     <time>{event.time}</time>
                     <span className={`feed-dot ${event.tone}`} />
@@ -628,7 +712,7 @@ export default function Home() {
               <p>고정 임계값을 대체하지 않고, 대상자별 평소 생활 흐름을 보조 근거로 제공합니다.</p>
             </div>
             <div className="pattern-person-picker" role="group" aria-label="패턴 대상자 선택">
-              {residents.slice(0, 6).map((resident) => (
+              {scopedResidents.map((resident) => (
                 <button
                   key={`pattern-${resident.id}`}
                   className={selectedId === resident.id ? "active" : ""}
@@ -732,16 +816,17 @@ export default function Home() {
               )}
               <div className="workflow-actions">
                 {workflowStage < workflowSteps.length - 1 ? (
-                  <button className="button primary workflow-next" onClick={advanceWorkflow}>
+                  <button className="button primary workflow-next" onClick={advanceWorkflow} disabled={!access.canManageIncident}>
                     {workflowStage === 0 ? "1차 확인 시작" : workflowStage === 1 ? "1차 미응답" : workflowStage === 2 ? "2차 미응답·승계" : workflowStage === 3 ? "업무 수락" : "안전 확인 완료"}
                   </button>
                 ) : (
                   <button className="button primary workflow-next" onClick={resetWorkflow}>다시 시연하기</button>
                 )}
-                {workflowStage < 3 && (
+                {workflowStage < 3 && access.canManageIncident && (
                   <button className="button secondary" onClick={resolveSafe}>안전 응답 수신</button>
                 )}
               </div>
+              {!access.canManageIncident && <p className="readonly-note">보호자는 사건 진행을 변경할 수 없으며 안전 응답만 별도 기록할 수 있습니다.</p>}
             </aside>
           </div>
         </section>

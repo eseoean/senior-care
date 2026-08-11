@@ -6,6 +6,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from senior_care.access import Role
 from senior_care.models import DeviceHealth, EventType, RiskStatus
 from senior_care.patterns import PatternConfidence, PatternStatus
 
@@ -31,6 +32,22 @@ class EventCreate(BaseModel):
     device_health: DeviceHealth = DeviceHealth.NORMAL
 
     _validate_occurred_at = field_validator("occurred_at")(_require_timezone)
+
+
+class DemoLoginCreate(BaseModel):
+    user_id: str = Field(min_length=1, max_length=100)
+
+
+class DemoSessionRead(BaseModel):
+    token: str
+    token_type: str = "bearer"
+    user_id: str
+    name: str
+    role: Role
+    region: str
+    resident_ids: List[str]
+    permissions: List[str]
+    is_demo: bool = True
 
 
 class EventRead(EventCreate):
