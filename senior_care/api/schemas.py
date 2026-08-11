@@ -50,6 +50,28 @@ class DemoSessionRead(BaseModel):
     is_demo: bool = True
 
 
+class AuditOutcome(str, Enum):
+    ALLOWED = "ALLOWED"
+    DENIED = "DENIED"
+
+
+class AuditLogRead(BaseModel):
+    audit_id: str
+    actor_id: str
+    actor_role: str
+    action: str
+    resource_type: str
+    resource_id: str
+    outcome: AuditOutcome
+    detail: Optional[str]
+    created_at: datetime
+
+
+class AuditLogListRead(BaseModel):
+    logs: List[AuditLogRead]
+    count: int
+
+
 class EventRead(EventCreate):
     received_at: datetime
 

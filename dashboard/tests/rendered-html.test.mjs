@@ -40,6 +40,10 @@ test("server-renders the senior-care dashboard", async () => {
   assert.match(html, /역할·담당 범위 시뮬레이션/);
   assert.match(html, /사회복지사 · 담당 권역/);
   assert.match(html, /실제 운영 인증이 아닙니다/);
+  assert.match(html, /운영 감사 로그/);
+  assert.match(html, /허용/);
+  assert.match(html, /거부/);
+  assert.match(html, /SQLite에 행위자·역할·작업·대상·결과·시간을 저장/);
   assert.match(html, /가상 센서 이벤트가 2.4초마다 생성됩니다/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape|SkeletonPreview/);
 });

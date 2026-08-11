@@ -83,8 +83,27 @@ class SQLiteRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_notification_logs_incident
                     ON notification_logs(incident_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    audit_id TEXT PRIMARY KEY,
+                    actor_id TEXT NOT NULL,
+                    actor_role TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    resource_type TEXT NOT NULL,
+                    resource_id TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    detail TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
+                    ON audit_logs(created_at DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_created
+                    ON audit_logs(actor_id, created_at DESC);
                 """
             )
+            connection.execute("PRAGMA optimize")
 
     def save_event(self, event: Event, received_at: datetime) -> Tuple[Dict[str, Any], bool]:
         payload = {
@@ -356,6 +375,63 @@ class SQLiteRepository:
                 """,
                 (incident_id,),
             ).fetchall()
+        return [dict(row) for row in rows]
+
+    def record_audit(
+        self,
+        actor_id: str,
+        actor_role: str,
+        action: str,
+        resource_type: str,
+        resource_id: str,
+        outcome: str,
+        detail: Optional[str],
+        created_at: datetime,
+    ) -> Dict[str, Any]:
+        payload = {
+            "audit_id": f"aud-{uuid4().hex[:12]}",
+            "actor_id": actor_id,
+            "actor_role": actor_role,
+            "action": action,
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+            "outcome": outcome,
+            "detail": detail,
+            "created_at": created_at.isoformat(),
+        }
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO audit_logs(
+                    audit_id, actor_id, actor_role, action, resource_type,
+                    resource_id, outcome, detail, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                tuple(payload.values()),
+            )
+        return payload
+
+    def list_audit_logs(
+        self,
+        actor_id: Optional[str] = None,
+        outcome: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        parameters: List[Any] = []
+        if actor_id is not None:
+            clauses.append("actor_id = ?")
+            parameters.append(actor_id)
+        if outcome is not None:
+            clauses.append("outcome = ?")
+            parameters.append(outcome)
+        query = "SELECT * FROM audit_logs"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        parameters.append(limit)
+        with self._connect() as connection:
+            rows = connection.execute(query, parameters).fetchall()
         return [dict(row) for row in rows]
 
     def _connect(self) -> sqlite3.Connection:

@@ -42,6 +42,38 @@ curl http://127.0.0.1:8000/residents/resident-001/status \
 
 현재 데모 계정의 역할, 권역, 접근 가능한 대상자 ID와 권한 목록을 반환합니다.
 
+## 감사 로그
+
+### `GET /audit-logs`
+
+대상자 상태·이벤트·생활 패턴 조회와 사건 처리처럼 개인정보 접근 또는 상태 변경에 해당하는 작업을 SQLite에 기록합니다. 각 기록은 행위자 ID와 역할, 작업, 리소스 종류와 ID, `ALLOWED` 또는 `DENIED` 결과, 세부 설명과 생성 시각을 포함합니다.
+
+```bash
+curl "http://127.0.0.1:8000/audit-logs?outcome=DENIED&limit=20" \
+  -H "Authorization: Bearer demo-token-admin"
+```
+
+```json
+{
+  "logs": [
+    {
+      "audit_id": "aud-3fb735604b52",
+      "actor_id": "guardian-park",
+      "actor_role": "GUARDIAN",
+      "action": "ACCESS_RESIDENT",
+      "resource_type": "RESIDENT",
+      "resource_id": "resident-002",
+      "outcome": "DENIED",
+      "detail": "role scope does not include resident",
+      "created_at": "2026-08-10T03:20:00+00:00"
+    }
+  ],
+  "count": 1
+}
+```
+
+관리자는 모든 역할의 로그를 조회하고, 사회복지사와 보호자는 자신의 계정에서 발생한 로그만 조회합니다. `outcome`은 `ALLOWED` 또는 `DENIED`, `limit`은 1~500입니다. 로그인 실패도 `UNKNOWN` 역할의 거부 기록으로 보존합니다.
+
 ## 시간 형식
 
 모든 시각은 ISO 8601 형식을 사용하고 시간대 오프셋을 반드시 포함합니다.
@@ -219,4 +251,4 @@ AI 스피커 확인 결과를 기록하고 다음 조치를 결정합니다.
 
 기본 SQLite 파일은 `data/senior_care.db`입니다. 데이터베이스와 WAL 파일은 Git에 포함되지 않습니다. 테스트는 각 테스트마다 임시 데이터베이스를 만들어 서로 영향을 주지 않습니다.
 
-현재 버전은 포트폴리오용 단일 프로세스 프로토타입입니다. 인증, 권한 관리, 마이그레이션 도구, 백그라운드 스케줄러는 후속 단계에서 추가합니다.
+감사 로그는 생성 시각과 행위자별 조회 인덱스를 사용합니다. 현재 버전은 포트폴리오용 단일 프로세스 프로토타입이며, 운영 인증 제공자·마이그레이션 도구·백그라운드 스케줄러는 후속 단계에서 추가합니다.
