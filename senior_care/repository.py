@@ -55,6 +55,9 @@ class SQLiteRepository:
                 CREATE INDEX IF NOT EXISTS idx_events_resident_occurred
                     ON events(resident_id, occurred_at DESC);
 
+                CREATE INDEX IF NOT EXISTS idx_events_resident_received
+                    ON events(resident_id, received_at DESC);
+
                 CREATE TABLE IF NOT EXISTS incidents (
                     incident_id TEXT PRIMARY KEY,
                     resident_id TEXT NOT NULL,
@@ -68,6 +71,9 @@ class SQLiteRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_incidents_resident_status
                     ON incidents(resident_id, status);
+
+                CREATE INDEX IF NOT EXISTS idx_incidents_resident_created
+                    ON incidents(resident_id, created_at DESC);
 
                 CREATE TABLE IF NOT EXISTS incident_responses (
                     response_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,6 +98,9 @@ class SQLiteRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_notification_logs_incident
                     ON notification_logs(incident_id, created_at);
+
+                CREATE INDEX IF NOT EXISTS idx_incident_responses_incident_type
+                    ON incident_responses(incident_id, responder_type, response_type);
 
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     audit_id TEXT PRIMARY KEY,
@@ -540,6 +549,141 @@ class SQLiteRepository:
                 (incident_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def get_operational_metrics(
+        self,
+        resident_ids: List[str],
+        period_start: datetime,
+        period_end: datetime,
+    ) -> Dict[str, Any]:
+        if not resident_ids:
+            return {
+                "residents_monitored": 0,
+                "events_received": 0,
+                "incidents_created": 0,
+                "resolved_safe": 0,
+                "unresolved_incidents": 0,
+                "auto_resolved": 0,
+                "incidents_with_escalation": 0,
+                "incidents_with_handoff": 0,
+                "average_ack_minutes": None,
+                "consent_collection_stopped": 0,
+                "daily_events": [],
+                "daily_incidents": [],
+            }
+
+        placeholders = ",".join("?" for _ in resident_ids)
+        start_value = period_start.isoformat()
+        end_value = period_end.isoformat()
+        scoped_period = [*resident_ids, start_value, end_value]
+        with self._connect() as connection:
+            events_received = connection.execute(
+                f"""
+                SELECT COUNT(*) AS count
+                FROM events
+                WHERE resident_id IN ({placeholders})
+                  AND received_at >= ? AND received_at < ?
+                """,
+                scoped_period,
+            ).fetchone()["count"]
+            incident_counts = dict(
+                connection.execute(
+                    f"""
+                    SELECT
+                        COUNT(*) AS incidents_created,
+                        SUM(CASE WHEN status = 'RESOLVED_SAFE' THEN 1 ELSE 0 END)
+                            AS resolved_safe,
+                        SUM(CASE WHEN status IN ('OPEN', 'ESCALATED') THEN 1 ELSE 0 END)
+                            AS unresolved_incidents
+                    FROM incidents
+                    WHERE resident_id IN ({placeholders})
+                      AND created_at >= ? AND created_at < ?
+                    """,
+                    scoped_period,
+                ).fetchone()
+            )
+            auto_resolved = connection.execute(
+                f"""
+                SELECT COUNT(DISTINCT i.incident_id) AS count
+                FROM incidents i
+                JOIN incident_responses r ON r.incident_id = i.incident_id
+                WHERE i.resident_id IN ({placeholders})
+                  AND i.created_at >= ? AND i.created_at < ?
+                  AND r.responder_type = 'RESIDENT'
+                  AND r.response_type = 'SAFE'
+                """,
+                scoped_period,
+            ).fetchone()["count"]
+            escalation_counts = dict(
+                connection.execute(
+                    f"""
+                    SELECT
+                        COUNT(DISTINCT CASE WHEN a.step_order >= 1 THEN i.incident_id END)
+                            AS incidents_with_escalation,
+                        COUNT(DISTINCT CASE WHEN a.step_order > 1 THEN i.incident_id END)
+                            AS incidents_with_handoff,
+                        AVG(CASE WHEN a.status = 'ACKNOWLEDGED'
+                            THEN (julianday(a.acknowledged_at) - julianday(a.sent_at)) * 1440
+                            END) AS average_ack_minutes
+                    FROM incidents i
+                    LEFT JOIN escalation_attempts a ON a.incident_id = i.incident_id
+                    WHERE i.resident_id IN ({placeholders})
+                      AND i.created_at >= ? AND i.created_at < ?
+                    """,
+                    scoped_period,
+                ).fetchone()
+            )
+            consent_stopped = connection.execute(
+                f"""
+                SELECT COUNT(*) AS count
+                FROM resident_consents
+                WHERE resident_id IN ({placeholders}) AND status != 'ACTIVE'
+                """,
+                resident_ids,
+            ).fetchone()["count"]
+            daily_events = [
+                dict(row)
+                for row in connection.execute(
+                    f"""
+                    SELECT substr(received_at, 1, 10) AS date, COUNT(*) AS count
+                    FROM events
+                    WHERE resident_id IN ({placeholders})
+                      AND received_at >= ? AND received_at < ?
+                    GROUP BY substr(received_at, 1, 10)
+                    ORDER BY date
+                    """,
+                    scoped_period,
+                ).fetchall()
+            ]
+            daily_incidents = [
+                dict(row)
+                for row in connection.execute(
+                    f"""
+                    SELECT substr(created_at, 1, 10) AS date, COUNT(*) AS count
+                    FROM incidents
+                    WHERE resident_id IN ({placeholders})
+                      AND created_at >= ? AND created_at < ?
+                    GROUP BY substr(created_at, 1, 10)
+                    ORDER BY date
+                    """,
+                    scoped_period,
+                ).fetchall()
+            ]
+
+        return {
+            "residents_monitored": len(resident_ids),
+            "events_received": events_received,
+            "incidents_created": incident_counts["incidents_created"],
+            "resolved_safe": incident_counts["resolved_safe"] or 0,
+            "unresolved_incidents": incident_counts["unresolved_incidents"] or 0,
+            "auto_resolved": auto_resolved,
+            "incidents_with_escalation": escalation_counts["incidents_with_escalation"] or 0,
+            "incidents_with_handoff": escalation_counts["incidents_with_handoff"] or 0,
+            "average_ack_minutes": escalation_counts["average_ack_minutes"],
+            "consent_collection_stopped": consent_stopped,
+            "daily_events": daily_events,
+            "daily_incidents": daily_incidents,
+        }
 
     def add_incident_response(
         self,

@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from senior_care.access import DemoIdentity, authenticate, demo_login
+from senior_care.analytics import build_operational_summary
 from senior_care.escalation import process_overdue_escalations, start_escalation
 from senior_care.models import Event, RiskStatus
 from senior_care.monitoring import run_monitoring
@@ -45,6 +46,7 @@ from .schemas import (
     LiveEventsRead,
     MonitoringRunListRead,
     MonitoringRunRead,
+    OperationalSummaryRead,
     PatternRead,
     ResidentEventsRead,
     SpeakerCheckCreate,
@@ -591,6 +593,44 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
             detail=f"returned={len(runs)}",
         )
         return MonitoringRunListRead(runs=runs, count=len(runs))
+
+    @application.get("/analytics/summary", response_model=OperationalSummaryRead)
+    def operational_summary(
+        request: Request,
+        days: int = Query(default=30, ge=7, le=90),
+        at: Optional[datetime] = None,
+    ) -> OperationalSummaryRead:
+        identity = _identity(request)
+        _require_permission(
+            request,
+            identity,
+            "READ_ANALYTICS",
+            "ANALYTICS_SCOPE",
+            identity.region,
+        )
+        repository = _repository(request)
+        resident_ids = [
+            resident_id
+            for resident_id in repository.list_resident_ids()
+            if identity.can_access_resident(resident_id)
+        ]
+        evaluated_at = _evaluation_time(at)
+        summary = build_operational_summary(
+            repository,
+            resident_ids,
+            days,
+            evaluated_at,
+            identity.region,
+        )
+        _record_audit(
+            request,
+            identity,
+            "READ_ANALYTICS",
+            "ANALYTICS_SCOPE",
+            identity.region,
+            detail=f"days={days};residents={len(resident_ids)}",
+        )
+        return OperationalSummaryRead(**summary)
 
     @application.get("/escalation-policy", response_model=EscalationPolicyRead)
     def escalation_policy(request: Request) -> EscalationPolicyRead:

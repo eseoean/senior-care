@@ -105,6 +105,43 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("resident_id, changed_at DESC", index_sql)
         self.assertIn("idx_consent_history_resident_changed", query_plan)
 
+    def test_operational_metric_indexes_are_initialized_and_used(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "test.db"
+            SQLiteRepository(database_path).initialize()
+
+            with sqlite3.connect(database_path) as connection:
+                indexes = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_schema WHERE type = 'index'"
+                    )
+                }
+                event_plan = " ".join(
+                    str(column)
+                    for row in connection.execute(
+                        "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM events "
+                        "WHERE resident_id = ? AND received_at >= ? AND received_at < ?",
+                        ("resident-001", "2026-08-01", "2026-09-01"),
+                    )
+                    for column in row
+                )
+                incident_plan = " ".join(
+                    str(column)
+                    for row in connection.execute(
+                        "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM incidents "
+                        "WHERE resident_id = ? AND created_at >= ? AND created_at < ?",
+                        ("resident-001", "2026-08-01", "2026-09-01"),
+                    )
+                    for column in row
+                )
+
+        self.assertIn("idx_events_resident_received", indexes)
+        self.assertIn("idx_incidents_resident_created", indexes)
+        self.assertIn("idx_incident_responses_incident_type", indexes)
+        self.assertIn("idx_events_resident_received", event_plan)
+        self.assertIn("idx_incidents_resident_created", incident_plan)
+
 
 if __name__ == "__main__":
     unittest.main()

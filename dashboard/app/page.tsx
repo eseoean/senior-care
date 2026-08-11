@@ -311,6 +311,27 @@ type ConsentRecord = {
   history: ConsentHistory[];
 };
 
+type AnalyticsTrend = {
+  date: string;
+  events: number;
+  incidents: number;
+};
+
+type AnalyticsSummary = {
+  scope: string;
+  residents: number;
+  events: number;
+  incidents: number;
+  resolvedSafe: number;
+  unresolved: number;
+  resolutionRate: number;
+  autoCheckRate: number;
+  averageAckMinutes: number | null;
+  handoffRate: number;
+  collectionStopped: number;
+  trend: AnalyticsTrend[];
+};
+
 const auditActionLabels: Record<string, string> = {
   DEMO_LOGIN: "데모 역할 로그인",
   READ_STATUS: "안전 상태 조회",
@@ -330,6 +351,7 @@ const auditActionLabels: Record<string, string> = {
   READ_CONSENT: "수집 동의 조회",
   UPDATE_CONSENT: "수집 동의 변경",
   COLLECT_EVENT: "생활 신호 수집",
+  READ_ANALYTICS: "운영 KPI 조회",
 };
 
 const roleProfiles: Record<DemoRole, {
@@ -343,10 +365,11 @@ const roleProfiles: Record<DemoRole, {
   canRunMonitoring: boolean;
   canManagePolicy: boolean;
   canManageConsent: boolean;
+  canReadAnalytics: boolean;
 }> = {
-  worker: { userId: "worker-seongbuk", name: "서지현 사회복지사", shortName: "서", roleLabel: "사회복지사", region: "성북구 2권역", residentIds: ["resident-001", "resident-002", "resident-003", "resident-004"], canManageIncident: true, canRunMonitoring: true, canManagePolicy: false, canManageConsent: true },
-  guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false, canRunMonitoring: false, canManagePolicy: false, canManageConsent: true },
-  admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true, canRunMonitoring: true, canManagePolicy: true, canManageConsent: true },
+  worker: { userId: "worker-seongbuk", name: "서지현 사회복지사", shortName: "서", roleLabel: "사회복지사", region: "성북구 2권역", residentIds: ["resident-001", "resident-002", "resident-003", "resident-004"], canManageIncident: true, canRunMonitoring: true, canManagePolicy: false, canManageConsent: true, canReadAnalytics: true },
+  guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false, canRunMonitoring: false, canManagePolicy: false, canManageConsent: true, canReadAnalytics: false },
+  admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true, canRunMonitoring: true, canManagePolicy: true, canManageConsent: true, canReadAnalytics: true },
 };
 
 const initialAuditLogs: AuditEntry[] = [
@@ -385,6 +408,38 @@ const initialConsents: Record<string, ConsentRecord> = Object.fromEntries(
   }]),
 );
 
+function createVirtualAnalytics(role: DemoRole, days: number): AnalyticsSummary | null {
+  if (role === "guardian") return null;
+  const scopeMultiplier = role === "admin" ? 1.55 : 1;
+  const periodMultiplier = days / 30;
+  const baseEvents = Math.round(1248 * scopeMultiplier * periodMultiplier);
+  const baseIncidents = Math.max(1, Math.round(18 * scopeMultiplier * periodMultiplier));
+  const trendDays = Math.min(days, 14);
+  const trend = Array.from({ length: trendDays }, (_, index) => {
+    const dayOffset = trendDays - index - 1;
+    const date = new Date(Date.UTC(2026, 7, 10 - dayOffset));
+    return {
+      date: date.toISOString().slice(0, 10),
+      events: Math.round((34 + ((index * 11 + days) % 22)) * scopeMultiplier),
+      incidents: (index * 3 + days) % 4 === 0 ? 2 : (index + days) % 3 === 0 ? 1 : 0,
+    };
+  });
+  return {
+    scope: role === "admin" ? "전체 권역" : "성북구 2권역",
+    residents: role === "admin" ? 6 : 4,
+    events: baseEvents,
+    incidents: baseIncidents,
+    resolvedSafe: Math.round(baseIncidents * 0.78),
+    unresolved: role === "admin" ? 3 : 2,
+    resolutionRate: 77.8,
+    autoCheckRate: 55.6,
+    averageAckMinutes: role === "admin" ? 7.8 : 6.4,
+    handoffRate: role === "admin" ? 18.2 : 14.3,
+    collectionStopped: role === "admin" ? 2 : 1,
+    trend,
+  };
+}
+
 export default function Home() {
   const [demoRole, setDemoRole] = useState<DemoRole>("worker");
   const [filter, setFilter] = useState("all");
@@ -408,6 +463,8 @@ export default function Home() {
   const [policySaved, setPolicySaved] = useState(false);
   const [consents, setConsents] = useState<Record<string, ConsentRecord>>(initialConsents);
   const [consentBusy, setConsentBusy] = useState(false);
+  const [analyticsDays, setAnalyticsDays] = useState(30);
+  const [analyticsSummary, setAnalyticsSummary] = useState<AnalyticsSummary | null>(() => createVirtualAnalytics("worker", 30));
   const eventSequence = useRef(0);
   const lastApiReceivedAt = useRef<string | null>(null);
   const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
@@ -447,6 +504,7 @@ export default function Home() {
   const latestMonitoringRun = visibleMonitoringRuns[0];
   const activeEscalation = escalationContacts.find((contact) => contact.status === "sent");
   const selectedConsent = consents[selected.id] ?? initialConsents[selected.id];
+  const analyticsMaxEvents = Math.max(1, ...(analyticsSummary?.trend.map((item) => item.events) ?? [1]));
   const canAcknowledgeEscalation = Boolean(
     activeEscalation
     && (demoRole === "admin" || activeEscalation.recipientRole === demoRole),
@@ -762,6 +820,62 @@ export default function Home() {
   }, [access.canRunMonitoring, apiBaseUrl, apiToken]);
 
   useEffect(() => {
+    if (!access.canReadAnalytics) {
+      setAnalyticsSummary(null);
+      return;
+    }
+    if (!apiBaseUrl || !apiToken) {
+      setAnalyticsSummary(createVirtualAnalytics(demoRole, analyticsDays));
+      return;
+    }
+
+    async function loadAnalytics() {
+      try {
+        const response = await fetch(`${apiBaseUrl}/analytics/summary?days=${analyticsDays}`, {
+          headers: { Authorization: `Bearer ${apiToken}` },
+        });
+        if (!response.ok) return;
+        const payload = await response.json() as {
+          scope_label: string;
+          residents_monitored: number;
+          events_received: number;
+          incidents_created: number;
+          resolved_safe: number;
+          unresolved_incidents: number;
+          safety_resolution_rate: number;
+          auto_check_success_rate: number;
+          average_ack_minutes: number | null;
+          escalation_handoff_rate: number;
+          consent_collection_stopped: number;
+          trend: Array<{ date: string; events_received: number; incidents_created: number }>;
+        };
+        setAnalyticsSummary({
+          scope: payload.scope_label,
+          residents: payload.residents_monitored,
+          events: payload.events_received,
+          incidents: payload.incidents_created,
+          resolvedSafe: payload.resolved_safe,
+          unresolved: payload.unresolved_incidents,
+          resolutionRate: payload.safety_resolution_rate,
+          autoCheckRate: payload.auto_check_success_rate,
+          averageAckMinutes: payload.average_ack_minutes,
+          handoffRate: payload.escalation_handoff_rate,
+          collectionStopped: payload.consent_collection_stopped,
+          trend: payload.trend.slice(-14).map((item) => ({
+            date: item.date,
+            events: item.events_received,
+            incidents: item.incidents_created,
+          })),
+        });
+      } catch {
+        setAnalyticsSummary(createVirtualAnalytics(demoRole, analyticsDays));
+      }
+    }
+
+    void loadAnalytics();
+  }, [access.canReadAnalytics, analyticsDays, apiBaseUrl, apiToken, demoRole]);
+
+  useEffect(() => {
     if (!apiBaseUrl || !apiToken || !access.canManageIncident) return;
 
     async function loadEscalationPolicy() {
@@ -1030,6 +1144,9 @@ export default function Home() {
           <a className="nav-item" href="#consent-management">
             <span className="nav-symbol">10</span>동의 관리
           </a>
+          <a className="nav-item" href="#operations-kpi">
+            <span className="nav-symbol">11</span>운영 KPI
+          </a>
         </nav>
 
         <div className="sidebar-spacer" />
@@ -1192,6 +1309,85 @@ export default function Home() {
             <div className="monitoring-locked">
               <strong>보호자 역할은 자동 평가를 실행하거나 운영 이력을 조회할 수 없습니다.</strong>
               <p>연결된 가족의 안전 상태와 본인 확인 요청만 확인할 수 있습니다.</p>
+            </div>
+          )}
+        </section>
+
+        <section className="analytics-panel panel" id="operations-kpi" aria-label="기간별 운영 핵심 성과지표">
+          <div className="analytics-heading">
+            <div>
+              <span className="eyebrow">Operational intelligence</span>
+              <div className="analytics-title-line">
+                <h2>운영 KPI·대응 성과</h2>
+                {analyticsSummary && <span>{analyticsSummary.scope} · {analyticsSummary.residents}명</span>}
+              </div>
+              <p>알림 수가 아니라 안전 확인 속도, 자동 종료, 승계 부담과 장기 미해결을 함께 봅니다.</p>
+            </div>
+            <div className="analytics-period" role="group" aria-label="KPI 조회 기간">
+              {[7, 30, 90].map((days) => (
+                <button key={days} className={analyticsDays === days ? "active" : ""} onClick={() => setAnalyticsDays(days)} disabled={!access.canReadAnalytics}>{days}일</button>
+              ))}
+            </div>
+          </div>
+
+          {analyticsSummary ? (
+            <div className="analytics-layout">
+              <div className="kpi-overview">
+                <div className="kpi-card response-time">
+                  <span>평균 연락 수락</span>
+                  <strong>{analyticsSummary.averageAckMinutes ?? "—"}<small>{analyticsSummary.averageAckMinutes === null ? "데이터 없음" : "분"}</small></strong>
+                  <p>알림 발송부터 담당자 수락까지</p>
+                </div>
+                <div className="kpi-card safe-rate">
+                  <span>안전 확인 종료율</span>
+                  <strong>{analyticsSummary.resolutionRate}<small>%</small></strong>
+                  <p>{analyticsSummary.resolvedSafe}건 안전 종료</p>
+                </div>
+                <div className="kpi-card auto-rate">
+                  <span>AI 스피커 자동 종료</span>
+                  <strong>{analyticsSummary.autoCheckRate}<small>%</small></strong>
+                  <p>사람 연락 전 안전 응답 확인</p>
+                </div>
+                <div className="kpi-card handoff-rate">
+                  <span>다음 연락망 승계율</span>
+                  <strong>{analyticsSummary.handoffRate}<small>%</small></strong>
+                  <p>1순위 미수락 후 자동 승계</p>
+                </div>
+              </div>
+
+              <div className="analytics-chart-card">
+                <div className="chart-heading">
+                  <div><strong>생활 신호·확인 사건 추세</strong><p>최근 {Math.min(analyticsDays, 14)}일 표시</p></div>
+                  <div className="chart-legend"><span><i className="event" />생활 신호</span><span><i className="incident" />확인 사건</span></div>
+                </div>
+                <div className="analytics-chart" role="img" aria-label="일별 생활 신호 수와 확인 사건 수 막대 차트">
+                  {analyticsSummary.trend.map((item, index) => (
+                    <div className="analytics-day" key={item.date} title={`${item.date} · 신호 ${item.events}건 · 사건 ${item.incidents}건`}>
+                      <div className="bar-track"><i style={{ height: `${Math.max(8, item.events / analyticsMaxEvents * 100)}%` }} />{item.incidents > 0 && <b>{item.incidents}</b>}</div>
+                      <span>{index === 0 || index === analyticsSummary.trend.length - 1 || index % 4 === 0 ? item.date.slice(5).replace("-", "/") : ""}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="analytics-totals">
+                  <span><b>{analyticsSummary.events.toLocaleString()}</b> 수신 이벤트</span>
+                  <span><b>{analyticsSummary.incidents}</b> 생성 사건</span>
+                  <span><b>{analyticsSummary.unresolved}</b> 미해결 사건</span>
+                  <span><b>{analyticsSummary.collectionStopped}</b> 수집 중지 대상</span>
+                </div>
+              </div>
+
+              <aside className="operations-focus">
+                <span className="eyebrow light">Needs attention</span>
+                <h3>운영 집중 지표</h3>
+                <div className={analyticsSummary.unresolved > 0 ? "focus-number warning" : "focus-number"}><strong>{analyticsSummary.unresolved}</strong><span>장기 미해결 사건</span></div>
+                <div className="focus-number"><strong>{analyticsSummary.collectionStopped}</strong><span>수집 중지·철회</span></div>
+                <p>미해결 사건은 담당자 수락·현장 확인 여부를 우선 검토하고, 수집 중지는 대상자의 선택을 그대로 유지합니다.</p>
+              </aside>
+            </div>
+          ) : (
+            <div className="analytics-locked">
+              <span aria-hidden="true">권한</span>
+              <div><strong>보호자 역할에서는 기관 운영 통계를 볼 수 없습니다.</strong><p>연결된 가족의 현재 상태·동의·확인 요청만 제공해 정보 노출을 최소화합니다.</p></div>
             </div>
           )}
         </section>
