@@ -82,6 +82,80 @@ class ApiTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
 
+    def test_audit_logs_capture_allowed_and_denied_access(self) -> None:
+        self._post_event("evt-audit-worker", "MOTION_DETECTED", 20)
+        self.client.post(
+            "/events",
+            json={
+                **self._event_payload("evt-audit-guardian", "LIGHT_ON", 10),
+                "resident_id": "resident-002",
+            },
+        )
+
+        allowed = self.client.get("/residents/resident-001/status")
+        denied = self.client.get(
+            "/residents/resident-002/status",
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+        guardian_logs = self.client.get(
+            "/audit-logs",
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(guardian_logs.status_code, 200)
+        self.assertTrue(guardian_logs.json()["logs"])
+        self.assertTrue(
+            all(
+                log["actor_id"] == "guardian-park"
+                for log in guardian_logs.json()["logs"]
+            )
+        )
+        self.assertTrue(
+            any(
+                log["action"] == "ACCESS_RESIDENT"
+                and log["outcome"] == "DENIED"
+                for log in guardian_logs.json()["logs"]
+            )
+        )
+
+    def test_admin_can_review_audit_logs_across_roles(self) -> None:
+        self._post_event("evt-audit-admin", "MOTION_DETECTED", 20)
+        self.client.get("/residents/resident-001/status")
+        self.client.get(
+            "/residents/resident-002/status",
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+
+        response = self.client.get(
+            "/audit-logs",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        actors = {log["actor_id"] for log in response.json()["logs"]}
+        self.assertIn("worker-seongbuk", actors)
+        self.assertIn("guardian-park", actors)
+
+    def test_audit_log_outcome_filter(self) -> None:
+        self.client.get(
+            "/residents/resident-999/status",
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+
+        response = self.client.get(
+            "/audit-logs",
+            params={"outcome": "DENIED"},
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertGreaterEqual(response.json()["count"], 1)
+        self.assertTrue(
+            all(log["outcome"] == "DENIED" for log in response.json()["logs"])
+        )
+
     def test_event_ingestion_is_idempotent_and_rejects_conflict(self) -> None:
         payload = self._event_payload("evt-1", "MOTION_DETECTED", 20)
 

@@ -259,6 +259,30 @@ const patternProfiles: Record<string, PatternProfile> = {
 
 type DemoRole = "worker" | "guardian" | "admin";
 
+type AuditEntry = {
+  id: string;
+  time: string;
+  actorRole: DemoRole;
+  actor: string;
+  action: string;
+  resource: string;
+  outcome: "allowed" | "denied";
+  detail: string;
+};
+
+const auditActionLabels: Record<string, string> = {
+  DEMO_LOGIN: "데모 역할 로그인",
+  READ_STATUS: "안전 상태 조회",
+  READ_EVENTS: "생활 신호 조회",
+  READ_PATTERN: "생활 패턴 조회",
+  READ_INCIDENT_LIST: "확인 사건 조회",
+  ACCESS_RESIDENT: "대상자 접근",
+  SET_AWAY_SCHEDULE: "외출 일정 변경",
+  RUN_EVALUATION: "안전 상태 평가",
+  RUN_SPEAKER_CHECK: "AI 스피커 확인",
+  RECORD_INCIDENT_RESPONSE: "사건 응답 기록",
+};
+
 const roleProfiles: Record<DemoRole, {
   userId: string;
   name: string;
@@ -272,6 +296,14 @@ const roleProfiles: Record<DemoRole, {
   guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false },
   admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true },
 };
+
+const initialAuditLogs: AuditEntry[] = [
+  { id: "audit-1", time: "12:20:21", actorRole: "worker", actor: "서지현 사회복지사", action: "안전 상태 조회", resource: "김영자 님", outcome: "allowed", detail: "담당 권역 내 대상자" },
+  { id: "audit-2", time: "12:19:58", actorRole: "guardian", actor: "박은정 보호자", action: "대상자 접근", resource: "이춘배 님", outcome: "denied", detail: "연결 가족 범위를 벗어난 요청" },
+  { id: "audit-3", time: "12:18:42", actorRole: "admin", actor: "안심결 운영관리자", action: "확인 사건 조회", resource: "전체 권역", outcome: "allowed", detail: "운영 점검" },
+  { id: "audit-4", time: "12:17:36", actorRole: "worker", actor: "서지현 사회복지사", action: "AI 스피커 확인", resource: "INC-DEMO-001", outcome: "allowed", detail: "1차 안전 확인 실행" },
+  { id: "audit-5", time: "12:16:04", actorRole: "guardian", actor: "박은정 보호자", action: "외출 일정 변경", resource: "김영자 님", outcome: "denied", detail: "보호자 역할에는 변경 권한 없음" },
+];
 
 export default function Home() {
   const [demoRole, setDemoRole] = useState<DemoRole>("worker");
@@ -288,6 +320,7 @@ export default function Home() {
   const [workflowNote, setWorkflowNote] = useState("무신호 기준을 넘어 안전 확인 사건이 생성되었습니다.");
   const [apiPattern, setApiPattern] = useState<PatternProfile | null>(null);
   const [apiToken, setApiToken] = useState<string | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(initialAuditLogs);
   const eventSequence = useRef(0);
   const lastApiReceivedAt = useRef<string | null>(null);
   const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
@@ -317,6 +350,10 @@ export default function Home() {
   const urgentCount = scopedResidents.filter((resident) => resident.statusKey === "urgent").length;
   const attentionCount = scopedResidents.filter((resident) => ["check", "observe", "device"].includes(resident.statusKey)).length;
   const normalCount = scopedResidents.filter((resident) => resident.statusKey === "normal").length;
+  const visibleAuditLogs = demoRole === "admin"
+    ? auditLogs
+    : auditLogs.filter((log) => log.actorRole === demoRole);
+  const deniedAuditCount = visibleAuditLogs.filter((log) => log.outcome === "denied").length;
 
   useEffect(() => {
     if (!access.residentIds.includes(selectedId)) {
@@ -480,9 +517,74 @@ export default function Home() {
     void loadPattern();
   }, [apiBaseUrl, apiToken, selectedId]);
 
+  useEffect(() => {
+    if (!apiBaseUrl || !apiToken) return;
+
+    async function loadAuditLogs() {
+      try {
+        const response = await fetch(`${apiBaseUrl}/audit-logs?limit=30`, {
+          headers: { Authorization: `Bearer ${apiToken}` },
+        });
+        if (!response.ok) return;
+        const payload = await response.json() as {
+          logs: Array<{
+            audit_id: string;
+            actor_role: "SOCIAL_WORKER" | "GUARDIAN" | "ADMIN";
+            action: string;
+            resource_type: string;
+            resource_id: string;
+            outcome: "ALLOWED" | "DENIED";
+            detail: string | null;
+            created_at: string;
+          }>;
+        };
+        const roleMap: Record<string, DemoRole> = {
+          SOCIAL_WORKER: "worker",
+          GUARDIAN: "guardian",
+          ADMIN: "admin",
+        };
+        setAuditLogs(payload.logs.map((log) => {
+          const actorRole = roleMap[log.actor_role] ?? "worker";
+          return {
+            id: log.audit_id,
+            time: new Date(log.created_at).toLocaleTimeString("ko-KR", { hour12: false }),
+            actorRole,
+            actor: roleProfiles[actorRole].name,
+            action: auditActionLabels[log.action] ?? log.action,
+            resource: `${log.resource_type} · ${log.resource_id}`,
+            outcome: log.outcome === "DENIED" ? "denied" : "allowed",
+            detail: log.detail ?? "기록된 세부 내용 없음",
+          };
+        }));
+      } catch {
+        // API 미연결 시 역할별 가상 감사 기록을 유지합니다.
+      }
+    }
+
+    void loadAuditLogs();
+    const interval = window.setInterval(() => void loadAuditLogs(), 5000);
+    return () => window.clearInterval(interval);
+  }, [apiBaseUrl, apiToken]);
+
+  function recordLocalAudit(action: string, resource: string, detail: string) {
+    if (apiBaseUrl) return;
+    const now = new Date();
+    setAuditLogs((current) => [{
+      id: `audit-local-${now.getTime()}`,
+      time: now.toLocaleTimeString("ko-KR", { hour12: false }),
+      actorRole: demoRole,
+      actor: access.name,
+      action,
+      resource,
+      outcome: "allowed",
+      detail,
+    }, ...current].slice(0, 30));
+  }
+
   function acknowledgeResident() {
     if (!isAcknowledged) {
       setAcknowledged((current) => [...current, selected.id]);
+      recordLocalAudit("확인 업무 수락", `${selected.name} 님`, "담당자가 안전 확인 업무를 수락함");
     }
   }
 
@@ -497,6 +599,7 @@ export default function Home() {
       "전화로 안전을 확인해 사건을 완료했습니다.",
     ];
     setWorkflowNote(notes[workflowStage] ?? notes[notes.length - 1]);
+    recordLocalAudit("안전 확인 단계 진행", "INC-DEMO-001", workflowSteps[nextStage].label);
   }
 
   function resolveSafe() {
@@ -539,6 +642,9 @@ export default function Home() {
           </a>
           <a className="nav-item" href="#devices">
             <span className="nav-symbol">06</span>기기 상태
+          </a>
+          <a className="nav-item" href="#audit-logs">
+            <span className="nav-symbol">07</span>감사 로그
           </a>
         </nav>
 
@@ -829,6 +935,35 @@ export default function Home() {
               {!access.canManageIncident && <p className="readonly-note">보호자는 사건 진행을 변경할 수 없으며 안전 응답만 별도 기록할 수 있습니다.</p>}
             </aside>
           </div>
+        </section>
+
+        <section className="audit-panel panel" id="audit-logs" aria-label="운영 감사 로그">
+          <div className="audit-heading">
+            <div>
+              <span className="eyebrow">Accountable access history</span>
+              <h2>운영 감사 로그</h2>
+              <p>{demoRole === "admin" ? "관리자는 모든 역할의 접근과 조치 결과를 검토합니다." : `${access.roleLabel}는 본인 계정에서 발생한 기록만 확인합니다.`}</p>
+            </div>
+            <div className="audit-summary">
+              <span><b>{visibleAuditLogs.length}</b> 전체 기록</span>
+              <span className={deniedAuditCount > 0 ? "has-denied" : ""}><b>{deniedAuditCount}</b> 거부</span>
+            </div>
+          </div>
+          <div className="audit-table" role="table" aria-label="권한별 접근 기록">
+            <div className="audit-row audit-header" role="row">
+              <span>시간</span><span>행위자</span><span>작업</span><span>대상</span><span>결과</span>
+            </div>
+            {visibleAuditLogs.map((log) => (
+              <div className="audit-row" role="row" key={log.id}>
+                <time>{log.time}</time>
+                <span className="audit-actor"><strong>{log.actor}</strong><small>{roleProfiles[log.actorRole].roleLabel}</small></span>
+                <span className="audit-action"><strong>{log.action}</strong><small>{log.detail}</small></span>
+                <span className="audit-resource">{log.resource}</span>
+                <span className={`audit-outcome ${log.outcome}`}>{log.outcome === "allowed" ? "허용" : "거부"}</span>
+              </div>
+            ))}
+          </div>
+          <p className="audit-footnote">SQLite에 행위자·역할·작업·대상·결과·시간을 저장하며, 포트폴리오 데모에서는 실제 개인정보를 사용하지 않습니다.</p>
         </section>
 
         <section className="content-grid">

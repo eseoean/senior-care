@@ -15,6 +15,8 @@ from senior_care.repository import DuplicateEventError, SQLiteRepository
 from senior_care.risk import assess_risk
 
 from .schemas import (
+    AuditLogListRead,
+    AuditLogRead,
     AwayCreate,
     AwayRead,
     DemoLoginCreate,
@@ -64,10 +66,30 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         return {"status": "ok"}
 
     @application.post("/auth/demo-login", response_model=DemoSessionRead)
-    def create_demo_session(payload: DemoLoginCreate) -> DemoSessionRead:
+    def create_demo_session(
+        payload: DemoLoginCreate, request: Request
+    ) -> DemoSessionRead:
         identity = demo_login(payload.user_id)
         if identity is None:
+            _repository(request).record_audit(
+                payload.user_id,
+                "UNKNOWN",
+                "DEMO_LOGIN",
+                "SESSION",
+                payload.user_id,
+                "DENIED",
+                "등록되지 않은 데모 계정",
+                _now(),
+            )
             raise HTTPException(status_code=404, detail="demo user not found")
+        _record_audit(
+            request,
+            identity,
+            "DEMO_LOGIN",
+            "SESSION",
+            identity.user_id,
+            detail="데모 역할 세션 발급",
+        )
         return _session_read(identity)
 
     @application.get("/auth/me", response_model=DemoSessionRead)
@@ -126,6 +148,9 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         _authorize_resident(request, resident_id)
         _require_resident(repository, resident_id)
         events = [EventRead(**row) for row in repository.list_events(resident_id, limit)]
+        _record_audit(
+            request, _identity(request), "READ_EVENTS", "RESIDENT", resident_id
+        )
         return ResidentEventsRead(resident_id=resident_id, events=events)
 
     @application.get(
@@ -141,7 +166,11 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         _authorize_resident(request, resident_id)
         _require_resident(repository, resident_id)
         evaluated_at = _evaluation_time(at)
-        return _status_read(repository, resident_id, evaluated_at)
+        result = _status_read(repository, resident_id, evaluated_at)
+        _record_audit(
+            request, _identity(request), "READ_STATUS", "RESIDENT", resident_id
+        )
+        return result
 
     @application.get(
         "/residents/{resident_id}/pattern",
@@ -157,6 +186,9 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         _require_resident(repository, resident_id)
         evaluated_at = _evaluation_time(at)
         baseline = analyze_pattern(repository.domain_events(resident_id), evaluated_at)
+        _record_audit(
+            request, _identity(request), "READ_PATTERN", "RESIDENT", resident_id
+        )
         return PatternRead(
             resident_id=resident_id,
             evaluated_at=evaluated_at,
@@ -172,8 +204,18 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
     ) -> AwayRead:
         repository = _repository(request)
         identity = _authorize_resident(request, resident_id)
-        _require_permission(identity, "EVALUATE_RESIDENT")
+        _require_permission(
+            request, identity, "EVALUATE_RESIDENT", "RESIDENT", resident_id
+        )
         repository.set_away_until(resident_id, payload.away_until)
+        _record_audit(
+            request,
+            identity,
+            "SET_AWAY_SCHEDULE",
+            "RESIDENT",
+            resident_id,
+            detail=f"away_until={payload.away_until.isoformat()}",
+        )
         return AwayRead(resident_id=resident_id, away_until=payload.away_until)
 
     @application.post(
@@ -187,7 +229,9 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
     ) -> EvaluationRead:
         repository = _repository(request)
         identity = _authorize_resident(request, resident_id)
-        _require_permission(identity, "EVALUATE_RESIDENT")
+        _require_permission(
+            request, identity, "EVALUATE_RESIDENT", "RESIDENT", resident_id
+        )
         _require_resident(repository, resident_id)
         evaluated_at = _evaluation_time(at)
         assessment = assess_risk(
@@ -203,6 +247,14 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
                     resident_id, assessment, evaluated_at
                 )
             )
+        _record_audit(
+            request,
+            identity,
+            "RUN_EVALUATION",
+            "RESIDENT",
+            resident_id,
+            detail=f"risk_status={assessment.status.value}",
+        )
         return EvaluationRead(assessment=status_read, incident=incident)
 
     @application.get("/incidents/{incident_id}", response_model=IncidentRead)
@@ -227,6 +279,14 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
             for row in _repository(request).list_incidents(status_filter, limit)
             if identity.can_access_resident(row["resident_id"])
         ]
+        _record_audit(
+            request,
+            identity,
+            "READ_INCIDENT_LIST",
+            "REGION",
+            identity.region,
+            detail=f"returned={len(incidents)}",
+        )
         return IncidentListRead(incidents=incidents, count=len(incidents))
 
     @application.get(
@@ -261,6 +321,15 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         if not (
             identity.can("MANAGE_INCIDENT") or identity.can("RESPOND_INCIDENT")
         ):
+            _record_audit(
+                request,
+                identity,
+                "RECORD_INCIDENT_RESPONSE",
+                "INCIDENT",
+                incident_id,
+                outcome="DENIED",
+                detail="permission denied",
+            )
             raise HTTPException(status_code=403, detail="permission denied")
         if incident["status"] != "OPEN":
             raise HTTPException(status_code=409, detail="incident is already closed")
@@ -270,6 +339,14 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
             response_type=payload.response_type.value,
             note=payload.note,
             responded_at=payload.responded_at or _now(),
+        )
+        _record_audit(
+            request,
+            identity,
+            "RECORD_INCIDENT_RESPONSE",
+            "INCIDENT",
+            incident_id,
+            detail=f"response_type={payload.response_type.value}",
         )
         return IncidentResponseRead(**result)
 
@@ -287,7 +364,9 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         if incident is None:
             raise HTTPException(status_code=404, detail="incident not found")
         identity = _authorize_resident(request, incident["resident_id"])
-        _require_permission(identity, "MANAGE_INCIDENT")
+        _require_permission(
+            request, identity, "MANAGE_INCIDENT", "INCIDENT", incident_id
+        )
         if incident["status"] != "OPEN":
             raise HTTPException(status_code=409, detail="incident is already closed")
 
@@ -320,12 +399,38 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
                 repository, incident_id, responded_at
             )
         updated = repository.get_incident(incident_id)
+        _record_audit(
+            request,
+            identity,
+            "RUN_SPEAKER_CHECK",
+            "INCIDENT",
+            incident_id,
+            detail=f"attempt={payload.attempt};response={payload.response_type.value}",
+        )
         return SpeakerCheckRead(
             incident=IncidentRead(**updated),
             response=IncidentResponseRead(**response),
             notifications=notifications,
             next_action=next_action,
         )
+
+    @application.get("/audit-logs", response_model=AuditLogListRead)
+    def audit_log_list(
+        request: Request,
+        outcome: Optional[str] = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> AuditLogListRead:
+        if outcome not in {None, "ALLOWED", "DENIED"}:
+            raise HTTPException(status_code=422, detail="invalid audit outcome")
+        identity = _identity(request)
+        actor_filter = None if identity.role.value == "ADMIN" else identity.user_id
+        logs = [
+            AuditLogRead(**row)
+            for row in _repository(request).list_audit_logs(
+                actor_id=actor_filter, outcome=outcome, limit=limit
+            )
+        ]
+        return AuditLogListRead(logs=logs, count=len(logs))
 
     return application
 
@@ -348,13 +453,59 @@ def _identity(request: Request) -> DemoIdentity:
 def _authorize_resident(request: Request, resident_id: str) -> DemoIdentity:
     identity = _identity(request)
     if not identity.can_access_resident(resident_id):
+        _record_audit(
+            request,
+            identity,
+            "ACCESS_RESIDENT",
+            "RESIDENT",
+            resident_id,
+            outcome="DENIED",
+            detail="role scope does not include resident",
+        )
         raise HTTPException(status_code=403, detail="resident access denied")
     return identity
 
 
-def _require_permission(identity: DemoIdentity, permission: str) -> None:
+def _require_permission(
+    request: Request,
+    identity: DemoIdentity,
+    permission: str,
+    resource_type: str,
+    resource_id: str,
+) -> None:
     if not identity.can(permission):
+        _record_audit(
+            request,
+            identity,
+            permission,
+            resource_type,
+            resource_id,
+            outcome="DENIED",
+            detail="permission denied",
+        )
         raise HTTPException(status_code=403, detail="permission denied")
+
+
+def _record_audit(
+    request: Request,
+    identity: DemoIdentity,
+    action: str,
+    resource_type: str,
+    resource_id: str,
+    *,
+    outcome: str = "ALLOWED",
+    detail: Optional[str] = None,
+) -> None:
+    _repository(request).record_audit(
+        identity.user_id,
+        identity.role.value,
+        action,
+        resource_type,
+        resource_id,
+        outcome,
+        detail,
+        _now(),
+    )
 
 
 def _session_read(identity: DemoIdentity) -> DemoSessionRead:
