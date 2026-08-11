@@ -292,6 +292,39 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(create_response.status_code, 403)
         self.assertEqual(list_response.status_code, 403)
 
+    def test_operational_analytics_respects_role_scope(self) -> None:
+        self._post_event("evt-kpi-worker", "MOTION_DETECTED", 5)
+        admin_only = self.client.post(
+            "/events",
+            json={
+                **self._event_payload("evt-kpi-admin", "LIGHT_ON", 3),
+                "resident_id": "resident-005",
+            },
+        )
+        self.assertEqual(admin_only.status_code, 202)
+
+        worker = self.client.get("/analytics/summary", params={"days": 7})
+        admin = self.client.get(
+            "/analytics/summary",
+            params={"days": 7},
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        guardian = self.client.get(
+            "/analytics/summary",
+            params={"days": 7},
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+
+        self.assertEqual(worker.status_code, 200)
+        self.assertEqual(admin.status_code, 200)
+        self.assertEqual(guardian.status_code, 403)
+        self.assertEqual(worker.json()["scope_label"], "성북구 2권역")
+        self.assertEqual(worker.json()["residents_monitored"], 1)
+        self.assertEqual(worker.json()["events_received"], 1)
+        self.assertEqual(admin.json()["residents_monitored"], 2)
+        self.assertEqual(admin.json()["events_received"], 2)
+        self.assertEqual(len(worker.json()["trend"]), 7)
+
     def test_event_ingestion_is_idempotent_and_rejects_conflict(self) -> None:
         payload = self._event_payload("evt-1", "MOTION_DETECTED", 20)
 

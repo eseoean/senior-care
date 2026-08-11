@@ -103,6 +103,31 @@ class MonitoringRunListRead(BaseModel):
     count: int
 
 
+class DailyOperationalMetricRead(BaseModel):
+    date: str
+    events_received: int
+    incidents_created: int
+
+
+class OperationalSummaryRead(BaseModel):
+    period_start: datetime
+    period_end: datetime
+    days: int
+    scope_label: str
+    residents_monitored: int
+    events_received: int
+    incidents_created: int
+    resolved_safe: int
+    unresolved_incidents: int
+    safety_resolution_rate: float
+    auto_check_success_rate: float
+    average_ack_minutes: Optional[float]
+    escalation_handoff_rate: float
+    consent_collection_stopped: int
+    trend: List[DailyOperationalMetricRead]
+    evaluated_at: datetime
+
+
 class EventRead(EventCreate):
     received_at: datetime
 

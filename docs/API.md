@@ -240,6 +240,27 @@ curl -X POST \
 
 운영 환경에서는 외부 스케줄러가 `python -m senior_care monitor` 또는 이 API를 정해진 간격으로 호출하도록 연결할 수 있습니다. 현재 포트폴리오 배포는 실제 백그라운드 작업을 계속 실행하지 않습니다.
 
+## 운영 KPI
+
+### `GET /analytics/summary`
+
+조회 역할의 담당 범위에 한정해 최근 7~90일 운영 성과를 집계합니다. 사회복지사는 담당 권역, 관리자는 전체 대상자를 보며 보호자는 기관 운영 통계에 접근할 수 없습니다.
+
+```bash
+curl "http://127.0.0.1:8000/analytics/summary?days=30" \
+  -H "Authorization: Bearer demo-token-worker-seongbuk"
+```
+
+응답에는 다음 지표와 일별 추세가 포함됩니다.
+
+- 수신 생활 이벤트와 생성 안전 사건 수
+- 안전 확인 종료율과 AI 스피커 자동 종료율
+- 알림 발송부터 담당자 수락까지 평균 시간
+- 1순위 미수락 후 다음 연락망 자동 승계율
+- 장기 미해결 사건과 현재 수집 중지·철회 대상 수
+
+`period_start`는 조회 시작일 00시, `period_end`는 마지막 조회일 다음 날 00시이며 종료 시각은 집계에서 제외됩니다. 사건이나 수락 기록이 없는 비율·평균값은 각각 `0`과 `null`로 반환해 값이 없음을 과장하지 않습니다.
+
 ### `GET /incidents`
 
 사건을 최근 갱신 순으로 반환합니다. `status=OPEN`, `status=RESOLVED_SAFE`, `status=ESCALATED` 쿼리로 필터링할 수 있습니다.

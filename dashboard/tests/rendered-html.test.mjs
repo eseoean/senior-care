@@ -57,6 +57,12 @@ test("server-renders the senior-care dashboard", async () => {
   assert.match(html, /동의 철회/);
   assert.match(html, /수집하는 최소 항목/);
   assert.match(html, /새로운 센서 이벤트만 받지 않습니다/);
+  assert.match(html, /운영 KPI·대응 성과/);
+  assert.match(html, /평균 연락 수락/);
+  assert.match(html, /안전 확인 종료율/);
+  assert.match(html, /다음 연락망 승계율/);
+  assert.match(html, /생활 신호·확인 사건 추세/);
+  assert.match(html, /장기 미해결 사건/);
   assert.match(html, /가상 센서 이벤트가 2.4초마다 생성됩니다/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape|SkeletonPreview/);
 });
