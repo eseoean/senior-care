@@ -81,6 +81,30 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("WHERE status = 'SENT'", index_sql)
         self.assertIn("idx_escalation_attempts_pending_deadline", query_plan)
 
+    def test_consent_history_index_is_initialized_and_used(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "test.db"
+            SQLiteRepository(database_path).initialize()
+
+            with sqlite3.connect(database_path) as connection:
+                index_sql = connection.execute(
+                    "SELECT sql FROM sqlite_schema "
+                    "WHERE name = 'idx_consent_history_resident_changed'"
+                ).fetchone()[0]
+                query_plan = " ".join(
+                    str(column)
+                    for row in connection.execute(
+                        "EXPLAIN QUERY PLAN "
+                        "SELECT * FROM consent_history "
+                        "WHERE resident_id = ? ORDER BY changed_at DESC",
+                        ("resident-001",),
+                    )
+                    for column in row
+                )
+
+        self.assertIn("resident_id, changed_at DESC", index_sql)
+        self.assertIn("idx_consent_history_resident_changed", query_plan)
+
 
 if __name__ == "__main__":
     unittest.main()

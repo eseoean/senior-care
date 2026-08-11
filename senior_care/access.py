@@ -35,7 +35,12 @@ DEMO_IDENTITIES = {
         role=Role.SOCIAL_WORKER,
         region="성북구 2권역",
         resident_ids=("resident-001", "resident-002", "resident-003", "resident-004"),
-        permissions=("READ_RESIDENT", "EVALUATE_RESIDENT", "MANAGE_INCIDENT"),
+        permissions=(
+            "READ_RESIDENT",
+            "EVALUATE_RESIDENT",
+            "MANAGE_INCIDENT",
+            "MANAGE_CONSENT",
+        ),
         token="demo-token-worker-seongbuk",
     ),
     "guardian-park": DemoIdentity(
@@ -44,7 +49,7 @@ DEMO_IDENTITIES = {
         role=Role.GUARDIAN,
         region="가족 연결 계정",
         resident_ids=("resident-001",),
-        permissions=("READ_RESIDENT", "RESPOND_INCIDENT"),
+        permissions=("READ_RESIDENT", "RESPOND_INCIDENT", "MANAGE_CONSENT"),
         token="demo-token-guardian-park",
     ),
     "admin-demo": DemoIdentity(
@@ -66,6 +71,7 @@ DEMO_IDENTITIES = {
             "MANAGE_INCIDENT",
             "RESPOND_INCIDENT",
             "MANAGE_POLICY",
+            "MANAGE_CONSENT",
         ),
         token="demo-token-admin",
     ),

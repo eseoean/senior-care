@@ -82,6 +82,95 @@ class ApiTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
 
+    def test_consent_withdrawal_blocks_new_collection_and_keeps_history(self) -> None:
+        accepted = self.client.post(
+            "/events",
+            json=self._event_payload("evt-consent-existing", "MOTION_DETECTED", 20),
+        )
+        self.assertEqual(accepted.status_code, 202)
+
+        initial = self.client.get("/residents/resident-001/consent")
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json()["status"], "ACTIVE")
+        self.assertTrue(initial.json()["collection_enabled"])
+
+        withdrawn = self.client.post(
+            "/residents/resident-001/consent",
+            json={
+                "status": "WITHDRAWN",
+                "reason": "대상자 요청에 따라 생활 신호 수집 동의를 철회함",
+                "changed_at": NOW.isoformat(),
+            },
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+        self.assertEqual(withdrawn.status_code, 200)
+        self.assertEqual(withdrawn.json()["status"], "WITHDRAWN")
+        self.assertFalse(withdrawn.json()["collection_enabled"])
+        self.assertEqual(len(withdrawn.json()["history"]), 1)
+        self.assertEqual(withdrawn.json()["history"][0]["changed_by"], "guardian-park")
+
+        rejected = self.client.post(
+            "/events",
+            json=self._event_payload("evt-consent-new", "LIGHT_ON", 5),
+        )
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(rejected.json()["detail"]["code"], "CONSENT_INACTIVE")
+
+        idempotent_retry = self.client.post(
+            "/events",
+            json=self._event_payload(
+                "evt-consent-existing", "MOTION_DETECTED", 20
+            ),
+        )
+        self.assertEqual(idempotent_retry.status_code, 202)
+        self.assertFalse(idempotent_retry.json()["created"])
+
+        resumed = self.client.post(
+            "/residents/resident-001/consent",
+            json={
+                "status": "ACTIVE",
+                "reason": "대상자가 가상 생활 신호 수집 재개에 동의함",
+                "changed_at": (NOW + timedelta(minutes=10)).isoformat(),
+            },
+        )
+        self.assertEqual(resumed.status_code, 200)
+        self.assertEqual(len(resumed.json()["history"]), 2)
+        resumed_event = self.client.post(
+            "/events",
+            json=self._event_payload("evt-consent-resumed", "LIGHT_ON", 1),
+        )
+        self.assertEqual(resumed_event.status_code, 202)
+
+        audit_logs = self.client.get(
+            "/audit-logs",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        ).json()["logs"]
+        self.assertTrue(
+            any(
+                log["action"] == "COLLECT_EVENT"
+                and log["outcome"] == "DENIED"
+                and log["resource_id"] == "resident-001"
+                for log in audit_logs
+            )
+        )
+
+    def test_consent_update_respects_resident_scope(self) -> None:
+        response = self.client.post(
+            "/events",
+            json={
+                **self._event_payload("evt-consent-scope", "MOTION_DETECTED", 20),
+                "resident_id": "resident-002",
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+
+        forbidden = self.client.post(
+            "/residents/resident-002/consent",
+            json={"status": "PAUSED", "reason": "일시 중지 요청을 대신 기록함"},
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+        self.assertEqual(forbidden.status_code, 403)
+
     def test_audit_logs_capture_allowed_and_denied_access(self) -> None:
         self._post_event("evt-audit-worker", "MOTION_DETECTED", 20)
         self.client.post(
