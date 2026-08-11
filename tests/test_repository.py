@@ -57,6 +57,30 @@ class RepositoryTest(unittest.TestCase):
         )
         self.assertIn("idx_monitoring_runs_actor_completed", query_plan)
 
+    def test_escalation_deadline_index_is_initialized_and_used(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "test.db"
+            SQLiteRepository(database_path).initialize()
+
+            with sqlite3.connect(database_path) as connection:
+                index_sql = connection.execute(
+                    "SELECT sql FROM sqlite_schema "
+                    "WHERE name = 'idx_escalation_attempts_pending_deadline'"
+                ).fetchone()[0]
+                query_plan = " ".join(
+                    str(column)
+                    for row in connection.execute(
+                        "EXPLAIN QUERY PLAN "
+                        "SELECT * FROM escalation_attempts "
+                        "WHERE status = 'SENT' AND acknowledge_by <= ? ",
+                        ("2026-08-10T12:30:00+09:00",),
+                    )
+                    for column in row
+                )
+
+        self.assertIn("WHERE status = 'SENT'", index_sql)
+        self.assertIn("idx_escalation_attempts_pending_deadline", query_plan)
+
 
 if __name__ == "__main__":
     unittest.main()

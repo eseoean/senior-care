@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
@@ -136,7 +136,68 @@ class SQLiteRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_monitoring_results_resident_created
                     ON monitoring_results(resident_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS escalation_policies (
+                    policy_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    acknowledge_timeout_minutes INTEGER NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS escalation_contacts (
+                    policy_id TEXT NOT NULL,
+                    step_order INTEGER NOT NULL,
+                    recipient_type TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    PRIMARY KEY (policy_id, step_order),
+                    FOREIGN KEY (policy_id) REFERENCES escalation_policies(policy_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS escalation_attempts (
+                    attempt_id TEXT PRIMARY KEY,
+                    policy_id TEXT NOT NULL,
+                    incident_id TEXT NOT NULL,
+                    step_order INTEGER NOT NULL,
+                    recipient_type TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    notification_id TEXT NOT NULL,
+                    sent_at TEXT NOT NULL,
+                    acknowledge_by TEXT NOT NULL,
+                    acknowledged_at TEXT,
+                    UNIQUE (incident_id, step_order),
+                    FOREIGN KEY (policy_id) REFERENCES escalation_policies(policy_id),
+                    FOREIGN KEY (incident_id) REFERENCES incidents(incident_id),
+                    FOREIGN KEY (notification_id) REFERENCES notification_logs(notification_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_escalation_attempts_pending_deadline
+                    ON escalation_attempts(acknowledge_by)
+                    WHERE status = 'SENT';
                 """
+            )
+            initialized_at = datetime.now(timezone.utc).isoformat()
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO escalation_policies(
+                    policy_id, name, acknowledge_timeout_minutes, updated_by, updated_at
+                ) VALUES ('default', '성북구 기본 연락 정책', 15, 'system', ?)
+                """,
+                (initialized_at,),
+            )
+            connection.executemany(
+                """
+                INSERT OR IGNORE INTO escalation_contacts(
+                    policy_id, step_order, recipient_type, channel, label
+                ) VALUES ('default', ?, ?, ?, ?)
+                """,
+                (
+                    (1, "GUARDIAN", "SMS", "1순위 보호자"),
+                    (2, "SOCIAL_WORKER", "PUSH", "지역 담당 사회복지사"),
+                    (3, "ADMIN", "PUSH", "당직 운영관리자"),
+                ),
             )
             connection.execute("PRAGMA optimize")
 
@@ -622,6 +683,222 @@ class SQLiteRepository:
                 (run_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def get_escalation_policy(self, policy_id: str = "default") -> Optional[Dict[str, Any]]:
+        with self._connect() as connection:
+            policy = connection.execute(
+                "SELECT * FROM escalation_policies WHERE policy_id = ?", (policy_id,)
+            ).fetchone()
+            if policy is None:
+                return None
+            contacts = connection.execute(
+                """
+                SELECT step_order, recipient_type, channel, label
+                FROM escalation_contacts
+                WHERE policy_id = ?
+                ORDER BY step_order
+                """,
+                (policy_id,),
+            ).fetchall()
+        result = dict(policy)
+        result["contacts"] = [dict(row) for row in contacts]
+        return result
+
+    def replace_escalation_policy(
+        self,
+        name: str,
+        acknowledge_timeout_minutes: int,
+        contacts: List[Dict[str, Any]],
+        updated_by: str,
+        updated_at: datetime,
+        policy_id: str = "default",
+    ) -> Dict[str, Any]:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO escalation_policies(
+                    policy_id, name, acknowledge_timeout_minutes, updated_by, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(policy_id) DO UPDATE SET
+                    name = excluded.name,
+                    acknowledge_timeout_minutes = excluded.acknowledge_timeout_minutes,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    policy_id,
+                    name,
+                    acknowledge_timeout_minutes,
+                    updated_by,
+                    updated_at.isoformat(),
+                ),
+            )
+            connection.execute(
+                "DELETE FROM escalation_contacts WHERE policy_id = ?", (policy_id,)
+            )
+            connection.executemany(
+                """
+                INSERT INTO escalation_contacts(
+                    policy_id, step_order, recipient_type, channel, label
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        policy_id,
+                        contact["step_order"],
+                        contact["recipient_type"],
+                        contact["channel"],
+                        contact["label"],
+                    )
+                    for contact in contacts
+                ],
+            )
+        return self.get_escalation_policy(policy_id)
+
+    def create_escalation_attempt(
+        self,
+        incident_id: str,
+        policy_id: str,
+        step_order: int,
+        recipient_type: str,
+        channel: str,
+        sent_at: datetime,
+        acknowledge_by: datetime,
+        message: str,
+    ) -> Dict[str, Any]:
+        notification_id = f"ntf-{uuid4().hex[:12]}"
+        attempt_id = f"esc-{uuid4().hex[:12]}"
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO notification_logs(
+                    notification_id, incident_id, channel, recipient_type,
+                    status, message, created_at
+                ) VALUES (?, ?, ?, ?, 'SENT', ?, ?)
+                """,
+                (
+                    notification_id,
+                    incident_id,
+                    channel,
+                    recipient_type,
+                    message,
+                    sent_at.isoformat(),
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO escalation_attempts(
+                    attempt_id, policy_id, incident_id, step_order, recipient_type,
+                    channel, status, notification_id, sent_at, acknowledge_by,
+                    acknowledged_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'SENT', ?, ?, ?, NULL)
+                """,
+                (
+                    attempt_id,
+                    policy_id,
+                    incident_id,
+                    step_order,
+                    recipient_type,
+                    channel,
+                    notification_id,
+                    sent_at.isoformat(),
+                    acknowledge_by.isoformat(),
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM escalation_attempts WHERE attempt_id = ?", (attempt_id,)
+            ).fetchone()
+        result = dict(row)
+        result["notification"] = {
+            "notification_id": notification_id,
+            "incident_id": incident_id,
+            "channel": channel,
+            "recipient_type": recipient_type,
+            "status": "SENT",
+            "message": message,
+            "created_at": sent_at.isoformat(),
+        }
+        return result
+
+    def list_escalation_attempts(self, incident_id: str) -> List[Dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM escalation_attempts
+                WHERE incident_id = ?
+                ORDER BY step_order
+                """,
+                (incident_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_overdue_escalation_attempts(
+        self,
+        at: datetime,
+        resident_ids: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        query = """
+            SELECT escalation_attempts.*
+            FROM escalation_attempts
+            JOIN incidents USING (incident_id)
+            WHERE escalation_attempts.status = 'SENT'
+              AND escalation_attempts.acknowledge_by <= ?
+        """
+        parameters: List[Any] = [at.isoformat()]
+        if resident_ids is not None:
+            if not resident_ids:
+                return []
+            placeholders = ",".join("?" for _ in resident_ids)
+            query += f" AND incidents.resident_id IN ({placeholders})"
+            parameters.extend(resident_ids)
+        query += " ORDER BY escalation_attempts.acknowledge_by, escalation_attempts.attempt_id"
+        with self._connect() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return [dict(row) for row in rows]
+
+    def expire_escalation_attempt(self, attempt_id: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE escalation_attempts
+                SET status = 'EXPIRED'
+                WHERE attempt_id = ? AND status = 'SENT'
+                """,
+                (attempt_id,),
+            )
+
+    def acknowledge_escalation_attempt(
+        self,
+        incident_id: str,
+        actor_role: str,
+        acknowledged_at: datetime,
+    ) -> Optional[Dict[str, Any]]:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM escalation_attempts
+                WHERE incident_id = ? AND status = 'SENT'
+                ORDER BY step_order DESC LIMIT 1
+                """,
+                (incident_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if actor_role != "ADMIN" and row["recipient_type"] != actor_role:
+                return None
+            connection.execute(
+                """
+                UPDATE escalation_attempts
+                SET status = 'ACKNOWLEDGED', acknowledged_at = ?
+                WHERE attempt_id = ?
+                """,
+                (acknowledged_at.isoformat(), row["attempt_id"]),
+            )
+            updated = connection.execute(
+                "SELECT * FROM escalation_attempts WHERE attempt_id = ?",
+                (row["attempt_id"],),
+            ).fetchone()
+        return dict(updated)
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.database_path)

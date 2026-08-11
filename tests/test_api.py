@@ -282,11 +282,23 @@ class ApiTest(unittest.TestCase):
 
         first = self.client.post(
             f"/incidents/{incident_id}/speaker-checks",
-            json={"response_type": "NO_RESPONSE", "attempt": 1},
+            json={
+                "response_type": "NO_RESPONSE",
+                "attempt": 1,
+                "responded_at": (NOW + timedelta(minutes=1)).isoformat(),
+            },
         )
         second = self.client.post(
             f"/incidents/{incident_id}/speaker-checks",
-            json={"response_type": "NO_RESPONSE", "attempt": 2},
+            json={
+                "response_type": "NO_RESPONSE",
+                "attempt": 2,
+                "responded_at": (NOW + timedelta(minutes=2)).isoformat(),
+            },
+        )
+        processed = self.client.post(
+            "/escalations/process",
+            params={"at": (NOW + timedelta(minutes=18)).isoformat()},
         )
         activity = self.client.get(f"/incidents/{incident_id}/activity")
 
@@ -295,9 +307,78 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(first.json()["notifications"], [])
         self.assertEqual(second.status_code, 200)
         self.assertEqual(second.json()["incident"]["status"], "ESCALATED")
-        self.assertEqual(len(second.json()["notifications"]), 2)
+        self.assertEqual(len(second.json()["notifications"]), 1)
+        self.assertEqual(
+            second.json()["notifications"][0]["recipient_type"], "GUARDIAN"
+        )
+        self.assertEqual(processed.status_code, 200)
+        self.assertEqual(processed.json()["expired_count"], 1)
+        self.assertEqual(processed.json()["created_count"], 1)
         self.assertEqual(len(activity.json()["responses"]), 2)
         self.assertEqual(len(activity.json()["notifications"]), 2)
+        self.assertEqual(
+            [attempt["status"] for attempt in activity.json()["escalation_attempts"]],
+            ["EXPIRED", "SENT"],
+        )
+
+    def test_guardian_can_acknowledge_first_escalation_attempt(self) -> None:
+        incident_id = self._create_inactivity_incident()
+        self.client.post(
+            f"/incidents/{incident_id}/speaker-checks",
+            json={
+                "response_type": "NO_RESPONSE",
+                "attempt": 2,
+                "responded_at": (NOW + timedelta(minutes=2)).isoformat(),
+            },
+        )
+
+        acknowledged = self.client.post(
+            f"/incidents/{incident_id}/acknowledgements",
+            params={"at": (NOW + timedelta(minutes=3)).isoformat()},
+            headers={"Authorization": f"Bearer {self.guardian_token}"},
+        )
+        processed = self.client.post(
+            "/escalations/process",
+            params={"at": (NOW + timedelta(minutes=30)).isoformat()},
+        )
+
+        self.assertEqual(acknowledged.status_code, 200)
+        self.assertEqual(acknowledged.json()["status"], "ACKNOWLEDGED")
+        self.assertEqual(processed.json()["created_count"], 0)
+
+    def test_only_admin_can_update_escalation_policy(self) -> None:
+        payload = {
+            "name": "야간 연락 정책",
+            "acknowledge_timeout_minutes": 10,
+            "contacts": [
+                {
+                    "step_order": 1,
+                    "recipient_type": "SOCIAL_WORKER",
+                    "channel": "PUSH",
+                    "label": "야간 당직 사회복지사",
+                },
+                {
+                    "step_order": 2,
+                    "recipient_type": "ADMIN",
+                    "channel": "PUSH",
+                    "label": "운영관리자",
+                },
+            ],
+        }
+
+        forbidden = self.client.post("/escalation-policy", json=payload)
+        updated = self.client.post(
+            "/escalation-policy",
+            json=payload,
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        visible = self.client.get("/escalation-policy")
+
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["acknowledge_timeout_minutes"], 10)
+        self.assertEqual(len(updated.json()["contacts"]), 2)
+        self.assertEqual(visible.json()["name"], "야간 연락 정책")
 
     def test_speaker_safe_response_resolves_incident(self) -> None:
         incident_id = self._create_inactivity_incident()

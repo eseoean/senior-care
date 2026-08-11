@@ -258,17 +258,46 @@ AI 스피커 확인 결과를 기록하고 다음 조치를 결정합니다.
 
 - `SAFE`: 사건을 `RESOLVED_SAFE`로 종료하고 외부 알림을 만들지 않습니다.
 - `NO_RESPONSE`, `attempt: 1`: 사건을 `OPEN`으로 유지하고 2차 확인으로 진행합니다.
-- `NO_RESPONSE`, `attempt: 2`: 사건을 `ESCALATED`로 바꾸고 보호자 SMS와 사회복지사 앱 알림 기록을 만듭니다.
-- `HELP_NEEDED`: 즉시 `ESCALATED`로 바꾸고 같은 알림 기록을 만듭니다.
+- `NO_RESPONSE`, `attempt: 2`: 사건을 `ESCALATED`로 바꾸고 정책의 1순위 대상에게 연락 기록을 만듭니다.
+- `HELP_NEEDED`: 즉시 `ESCALATED`로 바꾸고 같은 순차 연락을 시작합니다.
 
 알림은 포트폴리오용 SQLite 로그이며 실제 문자나 앱 푸시를 전송하지 않습니다.
 
+## 연락 순서와 자동 승계
+
+### `GET /escalation-policy`
+
+현재 수락 제한시간과 연락 순서를 반환합니다. 기본 정책은 보호자 SMS → 담당 사회복지사 앱 알림 → 당직 관리자 앱 알림이며, 각 단계는 앞선 연락이 제한시간 안에 수락되지 않았을 때만 실행됩니다.
+
+### `POST /escalation-policy`
+
+관리자만 정책을 변경할 수 있습니다. `acknowledge_timeout_minutes`는 각 연락 단계의 수락 대기시간이며, `contacts`의 `step_order`는 1부터 중복 없이 지정합니다.
+
+```json
+{
+  "acknowledge_timeout_minutes": 15,
+  "contacts": [
+    {"step_order": 1, "recipient_type": "GUARDIAN", "channel": "SMS", "label": "1순위 보호자"},
+    {"step_order": 2, "recipient_type": "SOCIAL_WORKER", "channel": "PUSH", "label": "지역 담당 사회복지사"},
+    {"step_order": 3, "recipient_type": "ADMIN", "channel": "PUSH", "label": "당직 운영관리자"}
+  ]
+}
+```
+
+### `POST /escalations/process`
+
+수락 기한이 지난 `SENT` 연락을 `EXPIRED`로 바꾸고 다음 순서의 알림을 생성합니다. 사회복지사는 담당 대상자 범위만 처리하며 관리자는 전체를 처리할 수 있습니다. 운영 환경에서는 이 엔드포인트를 정기 스케줄러가 호출하도록 연결합니다.
+
+### `POST /incidents/{incident_id}/acknowledgements`
+
+현재 연락 단계의 수신자가 사건을 수락합니다. 보호자와 사회복지사는 자신의 순서만 수락할 수 있고 관리자는 모든 순서를 수락할 수 있습니다. 수락된 시도는 `ACKNOWLEDGED`가 되며 이후 단계로 자동 승계되지 않습니다.
+
 ### `GET /incidents/{incident_id}/activity`
 
-사건의 기본 정보와 시간순 AI 스피커·담당자 응답, 알림 로그를 함께 반환합니다. 대시보드의 사건 타임라인에 사용할 수 있습니다.
+사건의 기본 정보와 시간순 AI 스피커·담당자 응답, 알림 로그, 연락 단계별 수락 상태를 함께 반환합니다. 대시보드의 사건 타임라인에 사용할 수 있습니다.
 
 ## 데이터 저장
 
 기본 SQLite 파일은 `data/senior_care.db`입니다. 데이터베이스와 WAL 파일은 Git에 포함되지 않습니다. 테스트는 각 테스트마다 임시 데이터베이스를 만들어 서로 영향을 주지 않습니다.
 
-감사 로그와 자동 모니터링 이력은 실제 조회 조건에 맞춘 복합 인덱스를 사용합니다. 현재 버전은 포트폴리오용 단일 프로세스 프로토타입이며, 운영 인증 제공자·마이그레이션 도구·정기 스케줄러 연결은 후속 단계에서 추가합니다.
+감사 로그와 자동 모니터링 이력은 실제 조회 조건에 맞춘 복합 인덱스를 사용합니다. 미수락 연락은 부분 인덱스로 기한이 지난 항목만 빠르게 조회합니다. 현재 버전은 포트폴리오용 단일 프로세스 프로토타입이며, 운영 인증 제공자·마이그레이션 도구·정기 스케줄러 연결은 후속 단계에서 추가합니다.

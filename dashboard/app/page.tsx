@@ -284,6 +284,15 @@ type MonitoringRun = {
   incidents: number;
 };
 
+type EscalationContact = {
+  step: number;
+  recipientRole: DemoRole;
+  recipient: string;
+  channel: "SMS" | "PUSH";
+  status: "sent" | "expired" | "pending" | "acknowledged";
+  time: string;
+};
+
 const auditActionLabels: Record<string, string> = {
   DEMO_LOGIN: "데모 역할 로그인",
   READ_STATUS: "안전 상태 조회",
@@ -297,6 +306,9 @@ const auditActionLabels: Record<string, string> = {
   RECORD_INCIDENT_RESPONSE: "사건 응답 기록",
   RUN_MONITORING: "자동 모니터링 실행",
   READ_MONITORING_RUNS: "자동 모니터링 이력 조회",
+  UPDATE_ESCALATION_POLICY: "승계 정책 변경",
+  PROCESS_ESCALATIONS: "만료 연락 자동 승계",
+  ACKNOWLEDGE_ESCALATION: "연락 수락",
 };
 
 const roleProfiles: Record<DemoRole, {
@@ -308,10 +320,11 @@ const roleProfiles: Record<DemoRole, {
   residentIds: string[];
   canManageIncident: boolean;
   canRunMonitoring: boolean;
+  canManagePolicy: boolean;
 }> = {
-  worker: { userId: "worker-seongbuk", name: "서지현 사회복지사", shortName: "서", roleLabel: "사회복지사", region: "성북구 2권역", residentIds: ["resident-001", "resident-002", "resident-003", "resident-004"], canManageIncident: true, canRunMonitoring: true },
-  guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false, canRunMonitoring: false },
-  admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true, canRunMonitoring: true },
+  worker: { userId: "worker-seongbuk", name: "서지현 사회복지사", shortName: "서", roleLabel: "사회복지사", region: "성북구 2권역", residentIds: ["resident-001", "resident-002", "resident-003", "resident-004"], canManageIncident: true, canRunMonitoring: true, canManagePolicy: false },
+  guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false, canRunMonitoring: false, canManagePolicy: false },
+  admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true, canRunMonitoring: true, canManagePolicy: true },
 };
 
 const initialAuditLogs: AuditEntry[] = [
@@ -326,6 +339,12 @@ const initialMonitoringRuns: MonitoringRun[] = [
   { id: "run-demo-003", time: "12:20:00", actorRole: "worker", trigger: "5분 주기 시뮬레이션", residents: 4, normal: 0, observe: 2, checking: 1, device: 1, away: 0, incidents: 1 },
   { id: "run-demo-002", time: "12:15:00", actorRole: "worker", trigger: "5분 주기 시뮬레이션", residents: 4, normal: 1, observe: 2, checking: 0, device: 1, away: 0, incidents: 0 },
   { id: "run-demo-001", time: "12:10:00", actorRole: "admin", trigger: "관리자 수동 실행", residents: 6, normal: 3, observe: 1, checking: 1, device: 1, away: 0, incidents: 1 },
+];
+
+const initialEscalationContacts: EscalationContact[] = [
+  { step: 1, recipientRole: "guardian", recipient: "1순위 보호자 · 박은정", channel: "SMS", status: "sent", time: "12:20" },
+  { step: 2, recipientRole: "worker", recipient: "담당 사회복지사 · 서지현", channel: "PUSH", status: "pending", time: "대기" },
+  { step: 3, recipientRole: "admin", recipient: "당직 운영관리자", channel: "PUSH", status: "pending", time: "대기" },
 ];
 
 export default function Home() {
@@ -346,6 +365,9 @@ export default function Home() {
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(initialAuditLogs);
   const [monitoringRuns, setMonitoringRuns] = useState<MonitoringRun[]>(initialMonitoringRuns);
   const [monitoringBusy, setMonitoringBusy] = useState(false);
+  const [escalationTimeout, setEscalationTimeout] = useState(15);
+  const [escalationContacts, setEscalationContacts] = useState<EscalationContact[]>(initialEscalationContacts);
+  const [policySaved, setPolicySaved] = useState(false);
   const eventSequence = useRef(0);
   const lastApiReceivedAt = useRef<string | null>(null);
   const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
@@ -383,6 +405,11 @@ export default function Home() {
     ? monitoringRuns
     : monitoringRuns.filter((run) => run.actorRole === demoRole);
   const latestMonitoringRun = visibleMonitoringRuns[0];
+  const activeEscalation = escalationContacts.find((contact) => contact.status === "sent");
+  const canAcknowledgeEscalation = Boolean(
+    activeEscalation
+    && (demoRole === "admin" || activeEscalation.recipientRole === demoRole),
+  );
 
   useEffect(() => {
     if (!access.residentIds.includes(selectedId)) {
@@ -640,6 +667,27 @@ export default function Home() {
     void loadMonitoringRuns();
   }, [access.canRunMonitoring, apiBaseUrl, apiToken]);
 
+  useEffect(() => {
+    if (!apiBaseUrl || !apiToken || !access.canManageIncident) return;
+
+    async function loadEscalationPolicy() {
+      try {
+        const response = await fetch(`${apiBaseUrl}/escalation-policy`, {
+          headers: { Authorization: `Bearer ${apiToken}` },
+        });
+        if (!response.ok) return;
+        const payload = await response.json() as {
+          acknowledge_timeout_minutes: number;
+        };
+        setEscalationTimeout(payload.acknowledge_timeout_minutes);
+      } catch {
+        // API 미연결 시 기본 15분 승계 정책을 유지합니다.
+      }
+    }
+
+    void loadEscalationPolicy();
+  }, [access.canManageIncident, apiBaseUrl, apiToken]);
+
   function recordLocalAudit(action: string, resource: string, detail: string) {
     if (apiBaseUrl) return;
     const now = new Date();
@@ -712,6 +760,64 @@ export default function Home() {
     }
   }
 
+  async function saveEscalationPolicy() {
+    if (!access.canManagePolicy) return;
+    setPolicySaved(false);
+    if (apiBaseUrl && apiToken) {
+      try {
+        const response = await fetch(`${apiBaseUrl}/escalation-policy`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            name: "성북구 기본 연락 정책",
+            acknowledge_timeout_minutes: escalationTimeout,
+            contacts: escalationContacts.map((contact) => ({
+              step_order: contact.step,
+              recipient_type: contact.recipientRole === "worker" ? "SOCIAL_WORKER" : contact.recipientRole.toUpperCase(),
+              channel: contact.channel,
+              label: contact.recipient,
+            })),
+          }),
+        });
+        if (!response.ok) return;
+      } catch {
+        return;
+      }
+    } else {
+      recordLocalAudit("승계 정책 변경", "성북구 기본 정책", `수락 제한시간 ${escalationTimeout}분`);
+    }
+    setPolicySaved(true);
+  }
+
+  function advanceEscalation() {
+    const activeIndex = escalationContacts.findIndex((contact) => contact.status === "sent");
+    if (activeIndex < 0 || activeIndex >= escalationContacts.length - 1) return;
+    const now = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+    setEscalationContacts((current) => current.map((contact, index) => {
+      if (index === activeIndex) return { ...contact, status: "expired", time: `${escalationTimeout}분 만료` };
+      if (index === activeIndex + 1) return { ...contact, status: "sent", time: now };
+      return contact;
+    }));
+    recordLocalAudit("만료 연락 자동 승계", "INC-DEMO-001", `${activeIndex + 2}순위 연락 생성`);
+  }
+
+  function acknowledgeCurrentEscalation() {
+    const active = escalationContacts.find((contact) => contact.status === "sent");
+    if (!active || (demoRole !== "admin" && active.recipientRole !== demoRole)) return;
+    setEscalationContacts((current) => current.map((contact) =>
+      contact.step === active.step ? { ...contact, status: "acknowledged", time: "방금 수락" } : contact,
+    ));
+    recordLocalAudit("연락 수락", "INC-DEMO-001", `${active.step}순위 ${access.roleLabel} 수락`);
+  }
+
+  function resetEscalationDemo() {
+    setEscalationContacts(initialEscalationContacts);
+    setPolicySaved(false);
+  }
+
   function acknowledgeResident() {
     if (!isAcknowledged) {
       setAcknowledged((current) => [...current, selected.id]);
@@ -779,6 +885,9 @@ export default function Home() {
           </a>
           <a className="nav-item" href="#automatic-monitoring">
             <span className="nav-symbol">08</span>자동 평가
+          </a>
+          <a className="nav-item" href="#escalation-policy">
+            <span className="nav-symbol">09</span>승계 정책
           </a>
         </nav>
 
@@ -1136,6 +1245,76 @@ export default function Home() {
                 )}
               </div>
               {!access.canManageIncident && <p className="readonly-note">보호자는 사건 진행을 변경할 수 없으며 안전 응답만 별도 기록할 수 있습니다.</p>}
+            </aside>
+          </div>
+        </section>
+
+        <section className="escalation-panel panel" id="escalation-policy" aria-label="연락 순서와 자동 승계 정책">
+          <div className="escalation-heading">
+            <div>
+              <span className="eyebrow">Timed contact escalation</span>
+              <h2>연락 순서·자동 승계 정책</h2>
+              <p>한 번에 한 연락 대상만 알리고, 제한시간 내 수락하지 않으면 다음 순서로 자동 승계합니다.</p>
+            </div>
+            <div className="policy-control">
+              <label>
+                <span>수락 제한시간</span>
+                <select
+                  value={escalationTimeout}
+                  onChange={(event) => { setEscalationTimeout(Number(event.target.value)); setPolicySaved(false); }}
+                  disabled={!access.canManagePolicy}
+                >
+                  <option value={10}>10분</option>
+                  <option value={15}>15분</option>
+                  <option value={30}>30분</option>
+                </select>
+              </label>
+              <button className="button policy-save" onClick={() => void saveEscalationPolicy()} disabled={!access.canManagePolicy}>
+                {policySaved ? "정책 저장 완료" : access.canManagePolicy ? "정책 저장" : "관리자만 변경"}
+              </button>
+            </div>
+          </div>
+
+          <div className="escalation-layout">
+            <ol className="contact-chain" aria-label="연락 순서">
+              {escalationContacts.map((contact, index) => (
+                <li className={contact.status} key={`${contact.step}-${contact.recipient}`}>
+                  <div className="contact-step"><span>{contact.step}</span>{index < escalationContacts.length - 1 && <i />}</div>
+                  <div className="contact-card">
+                    <div className="contact-card-top">
+                      <span className={`contact-role ${contact.recipientRole}`}>{roleProfiles[contact.recipientRole].roleLabel}</span>
+                      <span className={`contact-status ${contact.status}`}>
+                        {contact.status === "sent" ? "수락 대기" : contact.status === "expired" ? "시간 만료" : contact.status === "acknowledged" ? "수락 완료" : "대기"}
+                      </span>
+                    </div>
+                    <strong>{contact.recipient}</strong>
+                    <p><b>{contact.channel}</b> · {contact.time}{contact.status === "sent" ? ` · ${escalationTimeout}분 내 수락` : ""}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+
+            <aside className="escalation-console">
+              <div className="escalation-console-top">
+                <span>승계 시뮬레이션</span><b>INC-DEMO-001</b>
+              </div>
+              <div className="escalation-current">
+                <span>현재 연락 상태</span>
+                <strong>{activeEscalation ? `${activeEscalation.step}순위 · ${activeEscalation.recipient}` : "연락 수락 완료"}</strong>
+                <p>{activeEscalation ? `${activeEscalation.channel} 전송 후 ${escalationTimeout}분 동안 수락을 기다립니다.` : "담당자가 확인 업무를 수락해 자동 승계를 중지했습니다."}</p>
+              </div>
+              <div className="escalation-actions">
+                {activeEscalation && activeEscalation.step < escalationContacts.length && (
+                  <button className="button secondary" onClick={advanceEscalation} disabled={!access.canManageIncident}>제한시간 경과 시연</button>
+                )}
+                {activeEscalation && (
+                  <button className="button escalation-ack" onClick={acknowledgeCurrentEscalation} disabled={!canAcknowledgeEscalation}>현재 연락 수락</button>
+                )}
+                {!activeEscalation && <button className="button secondary" onClick={resetEscalationDemo}>다시 시연하기</button>}
+              </div>
+              <p className="escalation-permission">
+                {access.canManagePolicy ? "관리자는 연락 순서와 제한시간을 변경할 수 있습니다." : canAcknowledgeEscalation ? `${access.roleLabel} 순서의 연락을 수락할 수 있습니다.` : `${access.roleLabel}는 현재 단계에서 정책을 변경하거나 연락을 수락할 수 없습니다.`}
+              </p>
             </aside>
           </div>
         </section>
