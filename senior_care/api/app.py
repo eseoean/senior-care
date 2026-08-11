@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from senior_care.access import DemoIdentity, authenticate, demo_login
+from senior_care.escalation import process_overdue_escalations, start_escalation
 from senior_care.models import Event, RiskStatus
 from senior_care.monitoring import run_monitoring
 from senior_care.patterns import analyze_pattern
@@ -22,6 +23,10 @@ from .schemas import (
     AwayRead,
     DemoLoginCreate,
     DemoSessionRead,
+    EscalationAttemptRead,
+    EscalationPolicyCreate,
+    EscalationPolicyRead,
+    EscalationProcessRead,
     EvaluationRead,
     EventAccepted,
     EventCreate,
@@ -305,6 +310,7 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
             incident=IncidentRead(**incident),
             responses=repository.list_incident_responses(incident_id),
             notifications=repository.list_notifications(incident_id),
+            escalation_attempts=repository.list_escalation_attempts(incident_id),
         )
 
     @application.post(
@@ -398,8 +404,12 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         )
         notifications = []
         if should_escalate:
-            notifications = _create_escalation_notifications(
-                repository, incident_id, responded_at
+            escalation_attempt = start_escalation(repository, incident_id, responded_at)
+            notifications = [escalation_attempt["notification"]]
+            policy = repository.get_escalation_policy(escalation_attempt["policy_id"])
+            next_action = (
+                f"{escalation_attempt['step_order']}순위 연락 · "
+                f"{policy['acknowledge_timeout_minutes']}분 수락 대기"
             )
         updated = repository.get_incident(incident_id)
         _record_audit(
@@ -503,6 +513,113 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
             detail=f"returned={len(runs)}",
         )
         return MonitoringRunListRead(runs=runs, count=len(runs))
+
+    @application.get("/escalation-policy", response_model=EscalationPolicyRead)
+    def escalation_policy(request: Request) -> EscalationPolicyRead:
+        identity = _identity(request)
+        _require_permission(
+            request, identity, "MANAGE_INCIDENT", "ESCALATION_POLICY", "default"
+        )
+        policy = _repository(request).get_escalation_policy()
+        return EscalationPolicyRead(**policy)
+
+    @application.post("/escalation-policy", response_model=EscalationPolicyRead)
+    def update_escalation_policy(
+        payload: EscalationPolicyCreate, request: Request
+    ) -> EscalationPolicyRead:
+        identity = _identity(request)
+        _require_permission(
+            request, identity, "MANAGE_POLICY", "ESCALATION_POLICY", "default"
+        )
+        orders = [contact.step_order for contact in payload.contacts]
+        if len(set(orders)) != len(orders):
+            raise HTTPException(status_code=422, detail="step_order must be unique")
+        policy = _repository(request).replace_escalation_policy(
+            payload.name,
+            payload.acknowledge_timeout_minutes,
+            [contact.model_dump(mode="json") for contact in payload.contacts],
+            identity.user_id,
+            _now(),
+        )
+        _record_audit(
+            request,
+            identity,
+            "UPDATE_ESCALATION_POLICY",
+            "ESCALATION_POLICY",
+            "default",
+            detail=(
+                f"timeout={payload.acknowledge_timeout_minutes};"
+                f"contacts={len(payload.contacts)}"
+            ),
+        )
+        return EscalationPolicyRead(**policy)
+
+    @application.post("/escalations/process", response_model=EscalationProcessRead)
+    def process_escalations(
+        request: Request,
+        at: Optional[datetime] = None,
+    ) -> EscalationProcessRead:
+        identity = _identity(request)
+        _require_permission(
+            request, identity, "MANAGE_INCIDENT", "ESCALATION_QUEUE", identity.region
+        )
+        repository = _repository(request)
+        processed_at = _evaluation_time(at)
+        resident_ids = [
+            resident_id
+            for resident_id in repository.list_resident_ids()
+            if identity.can_access_resident(resident_id)
+        ]
+        result = process_overdue_escalations(
+            repository, processed_at, resident_ids=resident_ids
+        )
+        _record_audit(
+            request,
+            identity,
+            "PROCESS_ESCALATIONS",
+            "ESCALATION_QUEUE",
+            identity.region,
+            detail=(
+                f"expired={result['expired_count']};created={result['created_count']}"
+            ),
+        )
+        return EscalationProcessRead(**result)
+
+    @application.post(
+        "/incidents/{incident_id}/acknowledgements",
+        response_model=EscalationAttemptRead,
+    )
+    def acknowledge_escalation(
+        incident_id: str,
+        request: Request,
+        at: Optional[datetime] = None,
+    ) -> EscalationAttemptRead:
+        repository = _repository(request)
+        incident = repository.get_incident(incident_id)
+        if incident is None:
+            raise HTTPException(status_code=404, detail="incident not found")
+        identity = _authorize_resident(request, incident["resident_id"])
+        if not (
+            identity.can("MANAGE_INCIDENT") or identity.can("RESPOND_INCIDENT")
+        ):
+            raise HTTPException(status_code=403, detail="permission denied")
+        acknowledged = repository.acknowledge_escalation_attempt(
+            incident_id, identity.role.value, _evaluation_time(at)
+        )
+        if acknowledged is None:
+            raise HTTPException(
+                status_code=409,
+                detail="no active escalation attempt for this role",
+            )
+        _record_audit(
+            request,
+            identity,
+            "ACKNOWLEDGE_ESCALATION",
+            "ESCALATION_ATTEMPT",
+            acknowledged["attempt_id"],
+            detail=f"incident_id={incident_id}",
+        )
+        return EscalationAttemptRead(**acknowledged)
 
     return application
 
@@ -631,25 +748,6 @@ def _evaluation_time(value: Optional[datetime]) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise HTTPException(status_code=422, detail="timezone offset is required for 'at'")
     return value
-
-
-def _create_escalation_notifications(
-    repository: SQLiteRepository, incident_id: str, created_at: datetime
-) -> list[dict]:
-    message = "생활 신호와 AI 스피커 응답이 확인되지 않았습니다. 안전 확인이 필요합니다."
-    return [
-        repository.create_notification(
-            incident_id, "SMS", "GUARDIAN", "SENT", message, created_at
-        ),
-        repository.create_notification(
-            incident_id,
-            "PUSH",
-            "SOCIAL_WORKER",
-            "SENT",
-            message,
-            created_at,
-        ),
-    ]
 
 
 app = create_app()

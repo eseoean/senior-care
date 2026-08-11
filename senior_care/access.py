@@ -65,6 +65,7 @@ DEMO_IDENTITIES = {
             "EVALUATE_RESIDENT",
             "MANAGE_INCIDENT",
             "RESPOND_INCIDENT",
+            "MANAGE_POLICY",
         ),
         token="demo-token-admin",
     ),

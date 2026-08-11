@@ -1539,6 +1539,180 @@ button {
 .feed-signal.watch { background: var(--amber-soft); color: #976617; }
 .feed-signal.urgent { background: var(--urgent-soft); color: var(--urgent); }
 
+.escalation-panel {
+  max-width: 1480px;
+  margin: 17px auto 0;
+  padding: 24px;
+  background: linear-gradient(145deg, #ffffff 0%, #fffdfb 100%);
+}
+
+.escalation-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 20px;
+}
+
+.escalation-heading h2 {
+  margin: 0;
+  font-size: 18px;
+  letter-spacing: -0.035em;
+}
+
+.escalation-heading p {
+  margin: 6px 0 0;
+  color: #7b8580;
+  font-size: 10px;
+}
+
+.policy-control {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.policy-control label { display: grid; gap: 4px; }
+.policy-control label span { color: #89938e; font-size: 8px; font-weight: 750; }
+.policy-control select {
+  min-width: 94px;
+  height: 36px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: white;
+  color: #405048;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.policy-control select:disabled { background: #f3f5f3; color: #8c9691; }
+
+.policy-save {
+  min-width: 104px;
+  background: var(--forest);
+  color: white;
+}
+
+.policy-save:disabled { background: #e7ebe8; color: #8b958f; cursor: not-allowed; }
+
+.escalation-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.65fr);
+  gap: 14px;
+}
+
+.contact-chain {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contact-chain li { position: relative; min-width: 0; }
+
+.contact-step {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  left: -12px;
+  transform: translateY(-50%);
+}
+
+.contact-step span {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 3px solid white;
+  border-radius: 50%;
+  background: #c7d0cb;
+  color: white;
+  box-shadow: 0 0 0 1px #d9dfdb;
+  font-size: 9px;
+  font-weight: 850;
+}
+
+.contact-chain li.sent .contact-step span { background: var(--amber); box-shadow: 0 0 0 1px var(--amber); }
+.contact-chain li.expired .contact-step span { background: var(--urgent); box-shadow: 0 0 0 1px var(--urgent); }
+.contact-chain li.acknowledged .contact-step span { background: #41845f; box-shadow: 0 0 0 1px #41845f; }
+
+.contact-step i {
+  position: absolute;
+  top: 12px;
+  left: 25px;
+  width: 22px;
+  height: 2px;
+  background: #dde3df;
+}
+
+.contact-card {
+  min-height: 128px;
+  padding: 16px 16px 15px 24px;
+  border: 1px solid #e7ebe8;
+  border-radius: 13px;
+  background: white;
+  box-shadow: 0 10px 24px rgba(29, 54, 44, 0.045);
+}
+
+.contact-chain li.sent .contact-card { border-color: #ead8b8; background: #fffdf8; }
+.contact-chain li.expired .contact-card { border-color: #efd9d4; background: #fffafa; }
+.contact-chain li.acknowledged .contact-card { border-color: #cfe3d5; background: #f9fdfa; }
+
+.contact-card-top { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
+
+.contact-role,
+.contact-status {
+  padding: 4px 7px;
+  border-radius: 12px;
+  font-size: 7px;
+  font-weight: 800;
+}
+
+.contact-role { background: #edf2ee; color: #4d6859; }
+.contact-role.guardian { background: #f5eee2; color: #8a6329; }
+.contact-role.admin { background: #eeedf5; color: #696483; }
+.contact-status { background: #f0f3f1; color: #7c8882; }
+.contact-status.sent { background: var(--amber-soft); color: #9b681b; }
+.contact-status.expired { background: var(--urgent-soft); color: var(--urgent); }
+.contact-status.acknowledged { background: #e5f1e8; color: #397959; }
+
+.contact-card > strong { display: block; margin-top: 18px; font-size: 11px; }
+.contact-card > p { margin: 8px 0 0; color: #89938e; font-size: 8px; }
+.contact-card > p b { color: #54635c; }
+
+.escalation-console {
+  padding: 17px;
+  border-radius: 14px;
+  background: var(--forest-deep);
+  color: white;
+}
+
+.escalation-console-top { display: flex; align-items: center; justify-content: space-between; color: #a5bcb0; font-size: 8px; }
+.escalation-console-top b { color: white; font-size: 8px; }
+
+.escalation-current {
+  margin-top: 15px;
+  padding: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.escalation-current span { color: #9ab5a7; font-size: 8px; }
+.escalation-current strong { display: block; margin-top: 7px; font-size: 12px; }
+.escalation-current p { margin: 7px 0 0; color: rgba(255, 255, 255, 0.55); font-size: 8px; line-height: 1.55; }
+
+.escalation-actions { display: flex; gap: 7px; margin-top: 13px; }
+.escalation-actions .button { flex: 1; min-width: 0; padding: 0 9px; font-size: 8px; }
+.escalation-actions .secondary { border-color: rgba(255, 255, 255, 0.15); background: rgba(255, 255, 255, 0.08); color: white; }
+.escalation-ack { background: #d9eadf; color: var(--forest-deep); }
+.escalation-ack:disabled { background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.35); cursor: not-allowed; }
+
+.escalation-permission { margin: 11px 2px 0; color: rgba(255, 255, 255, 0.43); font-size: 7px; line-height: 1.55; }
+
 .audit-panel {
   max-width: 1480px;
   margin: 17px auto 0;
@@ -2126,6 +2300,7 @@ button {
   .pattern-layout { grid-template-columns: 1fr; }
   .monitoring-layout { grid-template-columns: 1fr; }
   .monitoring-latest { grid-template-columns: 100px 100px 1fr; }
+  .escalation-layout { grid-template-columns: 1fr; }
   .audit-row { grid-template-columns: 70px minmax(130px, 0.8fr) minmax(180px, 1.2fr) 58px; }
   .audit-resource { display: none; }
   .audit-header span:nth-child(4) { display: none; }
@@ -2167,6 +2342,12 @@ button {
   .workflow-panel { padding: 18px 15px; }
   .pattern-panel { padding: 18px 15px; }
   .monitoring-panel { padding: 18px 15px; }
+  .escalation-panel { padding: 18px 15px; }
+  .escalation-heading { display: block; }
+  .policy-control { margin-top: 14px; }
+  .contact-chain { grid-template-columns: 1fr; gap: 10px; }
+  .contact-step { left: -6px; }
+  .contact-step i { display: none; }
   .monitoring-heading { display: block; }
   .monitoring-run-button { margin-top: 14px; }
   .monitoring-latest { grid-template-columns: 1fr 1fr; }

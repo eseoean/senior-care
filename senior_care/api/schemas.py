@@ -226,6 +226,7 @@ class NotificationChannel(str, Enum):
 class NotificationRecipient(str, Enum):
     GUARDIAN = "GUARDIAN"
     SOCIAL_WORKER = "SOCIAL_WORKER"
+    ADMIN = "ADMIN"
 
 
 class NotificationStatus(str, Enum):
@@ -255,10 +256,61 @@ class IncidentListRead(BaseModel):
     count: int
 
 
+class EscalationContactCreate(BaseModel):
+    step_order: int = Field(ge=1, le=10)
+    recipient_type: NotificationRecipient
+    channel: NotificationChannel
+    label: str = Field(min_length=1, max_length=100)
+
+
+class EscalationPolicyCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    acknowledge_timeout_minutes: int = Field(ge=1, le=120)
+    contacts: List[EscalationContactCreate] = Field(min_length=1, max_length=10)
+
+
+class EscalationPolicyRead(BaseModel):
+    policy_id: str
+    name: str
+    acknowledge_timeout_minutes: int
+    updated_by: str
+    updated_at: datetime
+    contacts: List[EscalationContactCreate]
+
+
+class EscalationAttemptStatus(str, Enum):
+    SENT = "SENT"
+    EXPIRED = "EXPIRED"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+
+
+class EscalationAttemptRead(BaseModel):
+    attempt_id: str
+    policy_id: str
+    incident_id: str
+    step_order: int
+    recipient_type: NotificationRecipient
+    channel: NotificationChannel
+    status: EscalationAttemptStatus
+    notification_id: str
+    sent_at: datetime
+    acknowledge_by: datetime
+    acknowledged_at: Optional[datetime]
+
+
+class EscalationProcessRead(BaseModel):
+    processed_at: datetime
+    expired_attempt_ids: List[str]
+    created_attempts: List[EscalationAttemptRead]
+    expired_count: int
+    created_count: int
+
+
 class IncidentActivityRead(BaseModel):
     incident: IncidentRead
     responses: List[IncidentResponseHistoryRead]
     notifications: List[NotificationRead]
+    escalation_attempts: List[EscalationAttemptRead] = Field(default_factory=list)
 
 
 class ResidentEventsRead(BaseModel):
