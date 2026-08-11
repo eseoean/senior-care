@@ -156,6 +156,53 @@ class ApiTest(unittest.TestCase):
             all(log["outcome"] == "DENIED" for log in response.json()["logs"])
         )
 
+    def test_monitoring_run_evaluates_scope_and_creates_incident_once(self) -> None:
+        self._post_event("evt-monitor-old", "REFRIGERATOR_DOOR_OPEN", 260)
+        self._post_event("evt-monitor-heartbeat", "GATEWAY_HEARTBEAT", 2)
+        self.client.post(
+            "/events",
+            json={
+                **self._event_payload("evt-monitor-normal", "MOTION_DETECTED", 15),
+                "resident_id": "resident-002",
+            },
+        )
+        self.client.post(
+            "/events",
+            json={
+                **self._event_payload(
+                    "evt-monitor-normal-heartbeat", "GATEWAY_HEARTBEAT", 2
+                ),
+                "resident_id": "resident-002",
+            },
+        )
+
+        first = self.client.post(
+            "/monitoring/runs", params={"at": NOW.isoformat()}
+        )
+        second = self.client.post(
+            "/monitoring/runs", params={"at": NOW.isoformat()}
+        )
+        history = self.client.get("/monitoring/runs")
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["resident_count"], 2)
+        self.assertEqual(first.json()["normal_count"], 1)
+        self.assertEqual(first.json()["checking_count"], 1)
+        self.assertEqual(first.json()["incidents_created"], 1)
+        self.assertEqual(second.json()["incidents_created"], 0)
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.json()["count"], 2)
+        self.assertEqual(len(first.json()["results"]), 2)
+
+    def test_guardian_cannot_run_or_read_automatic_monitoring(self) -> None:
+        headers = {"Authorization": f"Bearer {self.guardian_token}"}
+
+        create_response = self.client.post("/monitoring/runs", headers=headers)
+        list_response = self.client.get("/monitoring/runs", headers=headers)
+
+        self.assertEqual(create_response.status_code, 403)
+        self.assertEqual(list_response.status_code, 403)
+
     def test_event_ingestion_is_idempotent_and_rejects_conflict(self) -> None:
         payload = self._event_payload("evt-1", "MOTION_DETECTED", 20)
 

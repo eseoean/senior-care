@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Sequence
 
 from .risk import assess_risk
+from .monitoring import run_monitoring
+from .repository import SQLiteRepository
 from .simulator import Scenario, generate_scenario
 from .streamer import stream_events
 
@@ -41,7 +43,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     stream_parser.add_argument("--count", type=int, default=12)
     stream_parser.add_argument("--interval", type=float, default=1.0)
 
+    monitor_parser = subparsers.add_parser(
+        "monitor", help="등록된 대상자를 한 번 자동 평가하고 실행 이력을 저장합니다."
+    )
+    monitor_parser.add_argument(
+        "--database", type=Path, default=Path("data/senior_care.db")
+    )
+    monitor_parser.add_argument("--at", type=datetime.fromisoformat)
+
     args = parser.parse_args(argv)
+    if args.command == "monitor":
+        evaluated_at = args.at or datetime.now(timezone.utc)
+        if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
+            parser.error("--at에는 시간대 오프셋이 필요합니다.")
+        repository = SQLiteRepository(args.database)
+        repository.initialize()
+        result = run_monitoring(
+            repository,
+            evaluated_at,
+            triggered_by="system-monitor",
+            trigger_type="CLI_ONCE",
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
     if args.command == "stream":
         if args.count < 1 or args.interval < 0:
             parser.error("--count는 1 이상, --interval은 0 이상이어야 합니다.")

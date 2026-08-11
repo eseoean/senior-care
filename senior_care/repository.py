@@ -101,6 +101,41 @@ class SQLiteRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_created
                     ON audit_logs(actor_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS monitoring_runs (
+                    run_id TEXT PRIMARY KEY,
+                    triggered_by TEXT NOT NULL,
+                    trigger_type TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    evaluated_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    resident_count INTEGER NOT NULL DEFAULT 0,
+                    normal_count INTEGER NOT NULL DEFAULT 0,
+                    observing_count INTEGER NOT NULL DEFAULT 0,
+                    checking_count INTEGER NOT NULL DEFAULT 0,
+                    device_check_count INTEGER NOT NULL DEFAULT 0,
+                    away_count INTEGER NOT NULL DEFAULT 0,
+                    incidents_created INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_monitoring_runs_actor_completed
+                    ON monitoring_runs(triggered_by, completed_at DESC);
+
+                CREATE TABLE IF NOT EXISTS monitoring_results (
+                    run_id TEXT NOT NULL,
+                    resident_id TEXT NOT NULL,
+                    risk_status TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    incident_id TEXT,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (run_id, resident_id),
+                    FOREIGN KEY (run_id) REFERENCES monitoring_runs(run_id),
+                    FOREIGN KEY (resident_id) REFERENCES residents(resident_id),
+                    FOREIGN KEY (incident_id) REFERENCES incidents(incident_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_monitoring_results_resident_created
+                    ON monitoring_results(resident_id, created_at DESC);
                 """
             )
             connection.execute("PRAGMA optimize")
@@ -157,6 +192,13 @@ class SQLiteRepository:
                 "SELECT 1 FROM residents WHERE resident_id = ?", (resident_id,)
             ).fetchone()
         return row is not None
+
+    def list_resident_ids(self) -> List[str]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT resident_id FROM residents ORDER BY resident_id"
+            ).fetchall()
+        return [row["resident_id"] for row in rows]
 
     def list_events(self, resident_id: str, limit: int = 100) -> List[Dict[str, Any]]:
         with self._connect() as connection:
@@ -257,6 +299,18 @@ class SQLiteRepository:
                 "SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)
             ).fetchone()
         return dict(row)
+
+    def get_open_incident(self, resident_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM incidents
+                WHERE resident_id = ? AND status = ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (resident_id, OPEN),
+            ).fetchone()
+        return dict(row) if row is not None else None
 
     def get_incident(self, incident_id: str) -> Optional[Dict[str, Any]]:
         with self._connect() as connection:
@@ -432,6 +486,141 @@ class SQLiteRepository:
         parameters.append(limit)
         with self._connect() as connection:
             rows = connection.execute(query, parameters).fetchall()
+        return [dict(row) for row in rows]
+
+    def start_monitoring_run(
+        self,
+        triggered_by: str,
+        trigger_type: str,
+        evaluated_at: datetime,
+    ) -> Dict[str, Any]:
+        payload = {
+            "run_id": f"run-{uuid4().hex[:12]}",
+            "triggered_by": triggered_by,
+            "trigger_type": trigger_type,
+            "status": "RUNNING",
+            "evaluated_at": evaluated_at.isoformat(),
+            "completed_at": None,
+            "resident_count": 0,
+            "normal_count": 0,
+            "observing_count": 0,
+            "checking_count": 0,
+            "device_check_count": 0,
+            "away_count": 0,
+            "incidents_created": 0,
+        }
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO monitoring_runs(
+                    run_id, triggered_by, trigger_type, status, evaluated_at,
+                    completed_at, resident_count, normal_count, observing_count,
+                    checking_count, device_check_count, away_count, incidents_created
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                tuple(payload.values()),
+            )
+        return payload
+
+    def add_monitoring_result(
+        self,
+        run_id: str,
+        resident_id: str,
+        risk_status: str,
+        reason: str,
+        incident_id: Optional[str],
+        created_at: datetime,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO monitoring_results(
+                    run_id, resident_id, risk_status, reason, incident_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    resident_id,
+                    risk_status,
+                    reason,
+                    incident_id,
+                    created_at.isoformat(),
+                ),
+            )
+
+    def complete_monitoring_run(
+        self,
+        run_id: str,
+        completed_at: datetime,
+        counts: Dict[str, int],
+        incidents_created: int,
+    ) -> Dict[str, Any]:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE monitoring_runs
+                SET status = 'COMPLETED', completed_at = ?, resident_count = ?,
+                    normal_count = ?, observing_count = ?, checking_count = ?,
+                    device_check_count = ?, away_count = ?, incidents_created = ?
+                WHERE run_id = ?
+                """,
+                (
+                    completed_at.isoformat(),
+                    sum(counts.values()),
+                    counts.get("NORMAL", 0),
+                    counts.get("OBSERVING", 0),
+                    counts.get("CHECKING_RESIDENT", 0),
+                    counts.get("DEVICE_CHECK_REQUIRED", 0),
+                    counts.get("AWAY", 0),
+                    incidents_created,
+                    run_id,
+                ),
+            )
+        return self.get_monitoring_run(run_id)
+
+    def fail_monitoring_run(self, run_id: str, completed_at: datetime) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE monitoring_runs
+                SET status = 'FAILED', completed_at = ?
+                WHERE run_id = ?
+                """,
+                (completed_at.isoformat(), run_id),
+            )
+
+    def get_monitoring_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM monitoring_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_monitoring_runs(
+        self, triggered_by: Optional[str] = None, limit: int = 20
+    ) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM monitoring_runs"
+        parameters: List[Any] = []
+        if triggered_by is not None:
+            query += " WHERE triggered_by = ?"
+            parameters.append(triggered_by)
+        query += " ORDER BY evaluated_at DESC, run_id DESC LIMIT ?"
+        parameters.append(limit)
+        with self._connect() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_monitoring_results(self, run_id: str) -> List[Dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT run_id, resident_id, risk_status, reason, incident_id, created_at
+                FROM monitoring_results
+                WHERE run_id = ?
+                ORDER BY resident_id
+                """,
+                (run_id,),
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def _connect(self) -> sqlite3.Connection:

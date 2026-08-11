@@ -72,6 +72,37 @@ class AuditLogListRead(BaseModel):
     count: int
 
 
+class MonitoringResultRead(BaseModel):
+    run_id: str
+    resident_id: str
+    risk_status: RiskStatus
+    reason: str
+    incident_id: Optional[str]
+    created_at: datetime
+
+
+class MonitoringRunRead(BaseModel):
+    run_id: str
+    triggered_by: str
+    trigger_type: str
+    status: str
+    evaluated_at: datetime
+    completed_at: Optional[datetime]
+    resident_count: int
+    normal_count: int
+    observing_count: int
+    checking_count: int
+    device_check_count: int
+    away_count: int
+    incidents_created: int
+    results: List[MonitoringResultRead] = Field(default_factory=list)
+
+
+class MonitoringRunListRead(BaseModel):
+    runs: List[MonitoringRunRead]
+    count: int
+
+
 class EventRead(EventCreate):
     received_at: datetime
 

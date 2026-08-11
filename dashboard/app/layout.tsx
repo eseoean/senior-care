@@ -4,7 +4,7 @@ import "./globals.css";
 
 const title = "안심결 | 독거노인 생활안전 모니터링";
 const description =
-  "가상 생활 신호와 역할별 접근·조치 감사 기록을 투명하게 관리하는 독거노인 생활안전 대시보드";
+  "가상 생활 신호를 자동 평가하고 역할별 확인 사건과 감사 기록을 관리하는 독거노인 생활안전 대시보드";
 
 export async function generateMetadata(): Promise<Metadata> {
   const requestHeaders = await headers();
@@ -15,7 +15,7 @@ export async function generateMetadata(): Promise<Metadata> {
   const protocol =
     requestHeaders.get("x-forwarded-proto") ??
     (host.startsWith("localhost") ? "http" : "https");
-  const imageUrl = `${protocol}://${host}/og-audit.png`;
+  const imageUrl = `${protocol}://${host}/og-monitoring.png`;
 
   return {
     title,
@@ -25,7 +25,7 @@ export async function generateMetadata(): Promise<Metadata> {
       description,
       type: "website",
       locale: "ko_KR",
-      images: [{ url: imageUrl, width: 1731, height: 909, alt: "안심결 역할별 접근과 조치 감사 기록" }],
+      images: [{ url: imageUrl, width: 1731, height: 909, alt: "안심결 생활 신호 자동 안전 확인" }],
     },
     twitter: {
       card: "summary_large_image",
