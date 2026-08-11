@@ -13,7 +13,11 @@ from senior_care.escalation import process_overdue_escalations, start_escalation
 from senior_care.models import Event, RiskStatus
 from senior_care.monitoring import run_monitoring
 from senior_care.patterns import analyze_pattern
-from senior_care.repository import DuplicateEventError, SQLiteRepository
+from senior_care.repository import (
+    ConsentInactiveError,
+    DuplicateEventError,
+    SQLiteRepository,
+)
 from senior_care.risk import assess_risk
 
 from .schemas import (
@@ -21,6 +25,8 @@ from .schemas import (
     AuditLogRead,
     AwayCreate,
     AwayRead,
+    ConsentRead,
+    ConsentUpdate,
     DemoLoginCreate,
     DemoSessionRead,
     EscalationAttemptRead,
@@ -125,6 +131,26 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"event_id '{error}' already exists with different data",
             ) from error
+        except ConsentInactiveError as error:
+            _repository(request).record_audit(
+                "home-gateway",
+                "DEVICE",
+                "COLLECT_EVENT",
+                "RESIDENT",
+                error.resident_id,
+                "DENIED",
+                f"consent status is {error.consent_status}",
+                _now(),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "CONSENT_INACTIVE",
+                    "resident_id": error.resident_id,
+                    "consent_status": error.consent_status,
+                    "message": "new event collection is disabled",
+                },
+            ) from error
         return EventAccepted(event=EventRead(**stored), created=created)
 
     @application.get("/events", response_model=LiveEventsRead)
@@ -160,6 +186,58 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
             request, _identity(request), "READ_EVENTS", "RESIDENT", resident_id
         )
         return ResidentEventsRead(resident_id=resident_id, events=events)
+
+    @application.get(
+        "/residents/{resident_id}/consent",
+        response_model=ConsentRead,
+    )
+    def resident_consent(resident_id: str, request: Request) -> ConsentRead:
+        repository = _repository(request)
+        identity = _authorize_resident(request, resident_id)
+        _require_resident(repository, resident_id)
+        consent = repository.get_consent(resident_id)
+        if consent is None:
+            raise HTTPException(status_code=404, detail="consent not found")
+        _record_audit(
+            request,
+            identity,
+            "READ_CONSENT",
+            "RESIDENT",
+            resident_id,
+        )
+        return _consent_read(consent)
+
+    @application.post(
+        "/residents/{resident_id}/consent",
+        response_model=ConsentRead,
+    )
+    def update_resident_consent(
+        resident_id: str,
+        payload: ConsentUpdate,
+        request: Request,
+    ) -> ConsentRead:
+        repository = _repository(request)
+        identity = _authorize_resident(request, resident_id)
+        _require_permission(
+            request, identity, "MANAGE_CONSENT", "RESIDENT", resident_id
+        )
+        _require_resident(repository, resident_id)
+        consent = repository.update_consent(
+            resident_id,
+            payload.status.value,
+            payload.reason,
+            identity.user_id,
+            payload.changed_at or _now(),
+        )
+        _record_audit(
+            request,
+            identity,
+            "UPDATE_CONSENT",
+            "RESIDENT",
+            resident_id,
+            detail=f"consent status changed to {payload.status.value}",
+        )
+        return _consent_read(consent)
 
     @application.get(
         "/residents/{resident_id}/status",
@@ -713,6 +791,13 @@ def _session_read(identity: DemoIdentity) -> DemoSessionRead:
 def _require_resident(repository: SQLiteRepository, resident_id: str) -> None:
     if not repository.resident_exists(resident_id):
         raise HTTPException(status_code=404, detail="resident not found")
+
+
+def _consent_read(consent: dict) -> ConsentRead:
+    return ConsentRead(
+        **consent,
+        collection_enabled=consent["status"] == "ACTIVE",
+    )
 
 
 def _status_read(

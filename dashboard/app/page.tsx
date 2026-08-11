@@ -293,6 +293,24 @@ type EscalationContact = {
   time: string;
 };
 
+type ConsentStatus = "active" | "paused" | "withdrawn";
+
+type ConsentHistory = {
+  id: string;
+  status: ConsentStatus;
+  reason: string;
+  changedBy: string;
+  changedAt: string;
+};
+
+type ConsentRecord = {
+  status: ConsentStatus;
+  reason: string;
+  changedBy: string;
+  changedAt: string;
+  history: ConsentHistory[];
+};
+
 const auditActionLabels: Record<string, string> = {
   DEMO_LOGIN: "데모 역할 로그인",
   READ_STATUS: "안전 상태 조회",
@@ -309,6 +327,9 @@ const auditActionLabels: Record<string, string> = {
   UPDATE_ESCALATION_POLICY: "승계 정책 변경",
   PROCESS_ESCALATIONS: "만료 연락 자동 승계",
   ACKNOWLEDGE_ESCALATION: "연락 수락",
+  READ_CONSENT: "수집 동의 조회",
+  UPDATE_CONSENT: "수집 동의 변경",
+  COLLECT_EVENT: "생활 신호 수집",
 };
 
 const roleProfiles: Record<DemoRole, {
@@ -321,10 +342,11 @@ const roleProfiles: Record<DemoRole, {
   canManageIncident: boolean;
   canRunMonitoring: boolean;
   canManagePolicy: boolean;
+  canManageConsent: boolean;
 }> = {
-  worker: { userId: "worker-seongbuk", name: "서지현 사회복지사", shortName: "서", roleLabel: "사회복지사", region: "성북구 2권역", residentIds: ["resident-001", "resident-002", "resident-003", "resident-004"], canManageIncident: true, canRunMonitoring: true, canManagePolicy: false },
-  guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false, canRunMonitoring: false, canManagePolicy: false },
-  admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true, canRunMonitoring: true, canManagePolicy: true },
+  worker: { userId: "worker-seongbuk", name: "서지현 사회복지사", shortName: "서", roleLabel: "사회복지사", region: "성북구 2권역", residentIds: ["resident-001", "resident-002", "resident-003", "resident-004"], canManageIncident: true, canRunMonitoring: true, canManagePolicy: false, canManageConsent: true },
+  guardian: { userId: "guardian-park", name: "박은정 보호자", shortName: "박", roleLabel: "보호자", region: "김영자 님 연결 계정", residentIds: ["resident-001"], canManageIncident: false, canRunMonitoring: false, canManagePolicy: false, canManageConsent: true },
+  admin: { userId: "admin-demo", name: "안심결 운영관리자", shortName: "관", roleLabel: "관리자", region: "전체 권역", residentIds: residents.map((resident) => resident.id), canManageIncident: true, canRunMonitoring: true, canManagePolicy: true, canManageConsent: true },
 };
 
 const initialAuditLogs: AuditEntry[] = [
@@ -347,6 +369,22 @@ const initialEscalationContacts: EscalationContact[] = [
   { step: 3, recipientRole: "admin", recipient: "당직 운영관리자", channel: "PUSH", status: "pending", time: "대기" },
 ];
 
+const initialConsents: Record<string, ConsentRecord> = Object.fromEntries(
+  residents.map((resident) => [resident.id, {
+    status: resident.id === "resident-004" ? "paused" : "active",
+    reason: resident.id === "resident-004" ? "여행 기간 동안 생활 신호 수집 일시 중지" : "포트폴리오 가상 데이터 수집 동의",
+    changedBy: resident.id === "resident-004" ? "서지현 사회복지사" : "안심결 운영관리자",
+    changedAt: resident.id === "resident-004" ? "2026. 8. 9. 18:40" : "2026. 8. 1. 09:00",
+    history: resident.id === "resident-004" ? [{
+      id: "consent-demo-paused",
+      status: "paused",
+      reason: "여행 기간 동안 생활 신호 수집 일시 중지",
+      changedBy: "서지현 사회복지사",
+      changedAt: "2026. 8. 9. 18:40",
+    }] : [],
+  }]),
+);
+
 export default function Home() {
   const [demoRole, setDemoRole] = useState<DemoRole>("worker");
   const [filter, setFilter] = useState("all");
@@ -368,6 +406,8 @@ export default function Home() {
   const [escalationTimeout, setEscalationTimeout] = useState(15);
   const [escalationContacts, setEscalationContacts] = useState<EscalationContact[]>(initialEscalationContacts);
   const [policySaved, setPolicySaved] = useState(false);
+  const [consents, setConsents] = useState<Record<string, ConsentRecord>>(initialConsents);
+  const [consentBusy, setConsentBusy] = useState(false);
   const eventSequence = useRef(0);
   const lastApiReceivedAt = useRef<string | null>(null);
   const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "");
@@ -406,6 +446,7 @@ export default function Home() {
     : monitoringRuns.filter((run) => run.actorRole === demoRole);
   const latestMonitoringRun = visibleMonitoringRuns[0];
   const activeEscalation = escalationContacts.find((contact) => contact.status === "sent");
+  const selectedConsent = consents[selected.id] ?? initialConsents[selected.id];
   const canAcknowledgeEscalation = Boolean(
     activeEscalation
     && (demoRole === "admin" || activeEscalation.recipientRole === demoRole),
@@ -496,6 +537,7 @@ export default function Home() {
     function emitVirtualEvent() {
       const available = eventTemplates.filter((event) => {
         if (!access.residentIds.includes(event.residentId)) return false;
+        if (consents[event.residentId]?.status !== "active") return false;
         if (scenario === "normal") return event.tone === "normal";
         if (scenario === "watch") return event.tone !== "urgent";
         return true;
@@ -524,7 +566,7 @@ export default function Home() {
 
     const interval = window.setInterval(emitVirtualEvent, 2400);
     return () => window.clearInterval(interval);
-  }, [access.residentIds, apiBaseUrl, apiToken, isLive, scenario]);
+  }, [access.residentIds, apiBaseUrl, apiToken, consents, isLive, scenario]);
 
   useEffect(() => {
     setApiPattern(null);
@@ -571,6 +613,58 @@ export default function Home() {
     }
 
     void loadPattern();
+  }, [apiBaseUrl, apiToken, selectedId]);
+
+  useEffect(() => {
+    if (!apiBaseUrl || !apiToken) return;
+
+    async function loadConsent() {
+      try {
+        const response = await fetch(`${apiBaseUrl}/residents/${selectedId}/consent`, {
+          headers: { Authorization: `Bearer ${apiToken}` },
+        });
+        if (!response.ok) return;
+        const payload = await response.json() as {
+          status: "ACTIVE" | "PAUSED" | "WITHDRAWN";
+          reason: string;
+          changed_by: string;
+          changed_at: string;
+          history: Array<{
+            consent_id: string;
+            status: "ACTIVE" | "PAUSED" | "WITHDRAWN";
+            reason: string;
+            changed_by: string;
+            changed_at: string;
+          }>;
+        };
+        const roleName: Record<string, string> = {
+          "worker-seongbuk": "서지현 사회복지사",
+          "guardian-park": "박은정 보호자",
+          "admin-demo": "안심결 운영관리자",
+          system: "시스템",
+        };
+        setConsents((current) => ({
+          ...current,
+          [selectedId]: {
+            status: payload.status.toLowerCase() as ConsentStatus,
+            reason: payload.reason,
+            changedBy: roleName[payload.changed_by] ?? payload.changed_by,
+            changedAt: new Date(payload.changed_at).toLocaleString("ko-KR", { hour12: false }),
+            history: payload.history.map((item) => ({
+              id: item.consent_id,
+              status: item.status.toLowerCase() as ConsentStatus,
+              reason: item.reason,
+              changedBy: roleName[item.changed_by] ?? item.changed_by,
+              changedAt: new Date(item.changed_at).toLocaleString("ko-KR", { hour12: false }),
+            })),
+          },
+        }));
+      } catch {
+        // API 미연결 시 포트폴리오용 가상 동의 이력을 유지합니다.
+      }
+    }
+
+    void loadConsent();
   }, [apiBaseUrl, apiToken, selectedId]);
 
   useEffect(() => {
@@ -818,6 +912,50 @@ export default function Home() {
     setPolicySaved(false);
   }
 
+  async function updateConsent(nextStatus: ConsentStatus) {
+    if (!access.canManageConsent || consentBusy) return;
+    const reasons: Record<ConsentStatus, string> = {
+      active: "대상자가 가상 생활 신호 수집 재개에 동의함",
+      paused: "대상자 요청으로 생활 신호 수집을 일시 중지함",
+      withdrawn: "대상자 요청에 따라 생활 신호 수집 동의를 철회함",
+    };
+    setConsentBusy(true);
+    try {
+      if (apiBaseUrl && apiToken) {
+        const response = await fetch(`${apiBaseUrl}/residents/${selected.id}/consent`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ status: nextStatus.toUpperCase(), reason: reasons[nextStatus] }),
+        });
+        if (!response.ok) return;
+      }
+      const now = new Date().toLocaleString("ko-KR", { hour12: false });
+      const historyItem: ConsentHistory = {
+        id: `consent-local-${Date.now()}`,
+        status: nextStatus,
+        reason: reasons[nextStatus],
+        changedBy: access.name,
+        changedAt: now,
+      };
+      setConsents((current) => ({
+        ...current,
+        [selected.id]: {
+          status: nextStatus,
+          reason: reasons[nextStatus],
+          changedBy: access.name,
+          changedAt: now,
+          history: [historyItem, ...(current[selected.id]?.history ?? [])],
+        },
+      }));
+      recordLocalAudit("수집 동의 변경", `${selected.name} 님`, `${nextStatus.toUpperCase()} · ${reasons[nextStatus]}`);
+    } finally {
+      setConsentBusy(false);
+    }
+  }
+
   function acknowledgeResident() {
     if (!isAcknowledged) {
       setAcknowledged((current) => [...current, selected.id]);
@@ -888,6 +1026,9 @@ export default function Home() {
           </a>
           <a className="nav-item" href="#escalation-policy">
             <span className="nav-symbol">09</span>승계 정책
+          </a>
+          <a className="nav-item" href="#consent-management">
+            <span className="nav-symbol">10</span>동의 관리
           </a>
         </nav>
 
@@ -1316,6 +1457,70 @@ export default function Home() {
                 {access.canManagePolicy ? "관리자는 연락 순서와 제한시간을 변경할 수 있습니다." : canAcknowledgeEscalation ? `${access.roleLabel} 순서의 연락을 수락할 수 있습니다.` : `${access.roleLabel}는 현재 단계에서 정책을 변경하거나 연락을 수락할 수 없습니다.`}
               </p>
             </aside>
+          </div>
+        </section>
+
+        <section className="consent-panel panel" id="consent-management" aria-label="생활 신호 수집 동의 관리">
+          <div className="consent-heading">
+            <div>
+              <span className="eyebrow">Privacy by design</span>
+              <h2>동의·수집 제어</h2>
+              <p>대상자의 선택에 따라 신규 생활 신호 수집을 즉시 중지하고 모든 변경 이력을 남깁니다.</p>
+            </div>
+            <label className="consent-person-picker">
+              <span>동의 확인 대상</span>
+              <select value={selected.id} onChange={(event) => setSelectedId(event.target.value)}>
+                {scopedResidents.map((resident) => <option key={resident.id} value={resident.id}>{resident.name} 님 · {resident.area}</option>)}
+              </select>
+            </label>
+          </div>
+
+          <div className="consent-layout">
+            <div className={`consent-status-card ${selectedConsent.status}`} aria-live="polite">
+              <div className="consent-status-top">
+                <span className="consent-shield" aria-hidden="true">동의</span>
+                <span className={`consent-badge ${selectedConsent.status}`}>
+                  {selectedConsent.status === "active" ? "수집 동의 활성" : selectedConsent.status === "paused" ? "수집 일시 중지" : "동의 철회"}
+                </span>
+              </div>
+              <h3>{selected.name} 님의 생활 신호</h3>
+              <p className="consent-reason">{selectedConsent.reason}</p>
+              <dl className="consent-meta">
+                <div><dt>현재 수집</dt><dd>{selectedConsent.status === "active" ? "신규 이벤트 허용" : "신규 이벤트 차단"}</dd></div>
+                <div><dt>마지막 변경</dt><dd>{selectedConsent.changedAt}</dd></div>
+                <div><dt>변경 기록자</dt><dd>{selectedConsent.changedBy}</dd></div>
+              </dl>
+              <div className="consent-actions">
+                {selectedConsent.status !== "active" && <button className="button consent-resume" onClick={() => void updateConsent("active")} disabled={consentBusy}>수집 재개</button>}
+                {selectedConsent.status === "active" && <button className="button secondary" onClick={() => void updateConsent("paused")} disabled={consentBusy}>일시 중지</button>}
+                {selectedConsent.status !== "withdrawn" && <button className="button consent-withdraw" onClick={() => void updateConsent("withdrawn")} disabled={consentBusy}>동의 철회</button>}
+              </div>
+              <p className="consent-safety-note">철회해도 기존 사건·감사 기록은 정책에 따라 보존되며, 새로운 센서 이벤트만 받지 않습니다.</p>
+            </div>
+
+            <div className="consent-details">
+              <div className="collection-scope">
+                <span className="eyebrow">Collection scope</span>
+                <h3>수집하는 최소 항목</h3>
+                <div className="scope-tags" aria-label="수집 항목">
+                  <span>기기 식별자</span><span>이벤트 종류</span><span>발생 시각</span><span>기기 상태</span>
+                </div>
+                <p>카메라 영상, 상시 음성 원본, 실제 건강정보는 수집하지 않습니다.</p>
+              </div>
+              <div className="consent-history">
+                <div className="consent-history-title"><h3>동의 변경 이력</h3><span>{selectedConsent.history.length}건</span></div>
+                {selectedConsent.history.length > 0 ? (
+                  <ol>
+                    {selectedConsent.history.slice(0, 4).map((item) => (
+                      <li key={item.id}>
+                        <span className={`history-dot ${item.status}`} />
+                        <div><strong>{item.status === "active" ? "수집 재개" : item.status === "paused" ? "일시 중지" : "동의 철회"}</strong><p>{item.reason}</p><small>{item.changedAt} · {item.changedBy}</small></div>
+                      </li>
+                    ))}
+                  </ol>
+                ) : <p className="empty-consent-history">변경 이력이 없습니다. 최초 동의 상태를 유지하고 있습니다.</p>}
+              </div>
+            </div>
           </div>
         </section>
 

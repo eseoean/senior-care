@@ -111,6 +111,32 @@ curl "http://127.0.0.1:8000/events?limit=20"
 
 로컬 대시보드 연결을 위해 `http://localhost:3000`과 `http://127.0.0.1:3000`은 CORS 허용 목록에 포함됩니다. 다른 주소는 서버의 `SENIOR_CARE_CORS_ORIGINS` 환경변수에 쉼표로 구분해 추가할 수 있습니다.
 
+동의 상태가 `PAUSED` 또는 `WITHDRAWN`인 대상자의 새로운 이벤트는 `409 Conflict`와 `CONSENT_INACTIVE` 코드를 반환합니다. 이미 저장된 동일 이벤트 ID의 재전송은 새 수집이 아니므로 기존 응답을 그대로 반환합니다.
+
+## 생활 신호 수집 동의
+
+### `GET /residents/{resident_id}/consent`
+
+현재 수집 동의 상태, 변경 사유·기록자·시각과 전체 변경 이력을 반환합니다. 현재 상태는 다음 중 하나입니다.
+
+- `ACTIVE`: 신규 생활 신호 수집 허용
+- `PAUSED`: 일시적으로 신규 수집 중지
+- `WITHDRAWN`: 동의 철회로 신규 수집 중지
+
+### `POST /residents/{resident_id}/consent`
+
+현재 역할의 접근 범위 안에서 대상자의 의사를 대신 기록합니다. 사회복지사·보호자·관리자 모두 `MANAGE_CONSENT` 권한을 가지지만, 보호자는 연결된 대상자만 변경할 수 있습니다.
+
+```json
+{
+  "status": "WITHDRAWN",
+  "reason": "대상자 요청에 따라 생활 신호 수집 동의를 철회함",
+  "changed_at": "2026-08-10T12:30:00+09:00"
+}
+```
+
+변경 전후 상태는 `consent_history`에 보존되고 작업은 감사 로그에도 기록됩니다. 철회 이후 기존 사건·감사 이력은 정책에 따라 유지하되 신규 센서 이벤트만 차단합니다.
+
 지원 이벤트 종류:
 
 - `REFRIGERATOR_DOOR_OPEN`

@@ -18,6 +18,15 @@ class DuplicateEventError(Exception):
     """Raised when an event ID already exists with different data."""
 
 
+class ConsentInactiveError(Exception):
+    """Raised when new collection is disabled for a resident."""
+
+    def __init__(self, resident_id: str, consent_status: str) -> None:
+        self.resident_id = resident_id
+        self.consent_status = consent_status
+        super().__init__(resident_id)
+
+
 class SQLiteRepository:
     def __init__(self, database_path: Path) -> None:
         self.database_path = database_path
@@ -176,6 +185,30 @@ class SQLiteRepository:
                 CREATE INDEX IF NOT EXISTS idx_escalation_attempts_pending_deadline
                     ON escalation_attempts(acknowledge_by)
                     WHERE status = 'SENT';
+
+                CREATE TABLE IF NOT EXISTS resident_consents (
+                    resident_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    changed_by TEXT NOT NULL,
+                    changed_at TEXT NOT NULL,
+                    FOREIGN KEY (resident_id) REFERENCES residents(resident_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS consent_history (
+                    consent_id TEXT PRIMARY KEY,
+                    resident_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    changed_by TEXT NOT NULL,
+                    changed_at TEXT NOT NULL,
+                    FOREIGN KEY (resident_id) REFERENCES residents(resident_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_consent_history_resident_changed
+                    ON consent_history(resident_id, changed_at DESC);
                 """
             )
             initialized_at = datetime.now(timezone.utc).isoformat()
@@ -199,6 +232,17 @@ class SQLiteRepository:
                     (3, "ADMIN", "PUSH", "당직 운영관리자"),
                 ),
             )
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO resident_consents(
+                    resident_id, status, scope, reason, changed_by, changed_at
+                )
+                SELECT resident_id, 'ACTIVE', 'LIVING_SIGNAL',
+                       '포트폴리오 가상 데이터 기본 동의', 'system', ?
+                FROM residents
+                """,
+                (initialized_at,),
+            )
             connection.execute("PRAGMA optimize")
 
     def save_event(self, event: Event, received_at: datetime) -> Tuple[Dict[str, Any], bool]:
@@ -210,6 +254,18 @@ class SQLiteRepository:
             connection.execute(
                 "INSERT OR IGNORE INTO residents(resident_id) VALUES (?)",
                 (event.resident_id,),
+            )
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO resident_consents(
+                    resident_id, status, scope, reason, changed_by, changed_at
+                ) VALUES (?, 'ACTIVE', 'LIVING_SIGNAL', ?, 'system', ?)
+                """,
+                (
+                    event.resident_id,
+                    "포트폴리오 가상 데이터 기본 동의",
+                    received_at.isoformat(),
+                ),
             )
             existing = connection.execute(
                 "SELECT * FROM events WHERE event_id = ?", (event.event_id,)
@@ -227,6 +283,13 @@ class SQLiteRepository:
                 if any(existing_payload[key] != payload[key] for key in comparable_keys):
                     raise DuplicateEventError(event.event_id)
                 return existing_payload, False
+
+            consent = connection.execute(
+                "SELECT status FROM resident_consents WHERE resident_id = ?",
+                (event.resident_id,),
+            ).fetchone()
+            if consent["status"] != "ACTIVE":
+                raise ConsentInactiveError(event.resident_id, consent["status"])
 
             connection.execute(
                 """
@@ -246,6 +309,76 @@ class SQLiteRepository:
                 ),
             )
         return payload, True
+
+    def get_consent(self, resident_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as connection:
+            consent = connection.execute(
+                "SELECT * FROM resident_consents WHERE resident_id = ?",
+                (resident_id,),
+            ).fetchone()
+            if consent is None:
+                return None
+            history = connection.execute(
+                """
+                SELECT * FROM consent_history
+                WHERE resident_id = ?
+                ORDER BY changed_at DESC
+                """,
+                (resident_id,),
+            ).fetchall()
+        return {**dict(consent), "history": [dict(row) for row in history]}
+
+    def update_consent(
+        self,
+        resident_id: str,
+        consent_status: str,
+        reason: str,
+        changed_by: str,
+        changed_at: datetime,
+    ) -> Dict[str, Any]:
+        changed_at_value = changed_at.isoformat()
+        consent_id = f"con-{uuid4().hex[:12]}"
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO consent_history(
+                    consent_id, resident_id, status, scope, reason,
+                    changed_by, changed_at
+                ) VALUES (?, ?, ?, 'LIVING_SIGNAL', ?, ?, ?)
+                """,
+                (
+                    consent_id,
+                    resident_id,
+                    consent_status,
+                    reason,
+                    changed_by,
+                    changed_at_value,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO resident_consents(
+                    resident_id, status, scope, reason, changed_by, changed_at
+                ) VALUES (?, ?, 'LIVING_SIGNAL', ?, ?, ?)
+                ON CONFLICT(resident_id) DO UPDATE SET
+                    status = excluded.status,
+                    scope = excluded.scope,
+                    reason = excluded.reason,
+                    changed_by = excluded.changed_by,
+                    changed_at = excluded.changed_at
+                """,
+                (
+                    resident_id,
+                    consent_status,
+                    reason,
+                    changed_by,
+                    changed_at_value,
+                ),
+            )
+        consent = self.get_consent(resident_id)
+        if consent is None:
+            raise RuntimeError("consent update failed")
+        return consent
 
     def resident_exists(self, resident_id: str) -> bool:
         with self._connect() as connection:

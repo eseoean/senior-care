@@ -306,6 +306,41 @@ class EscalationProcessRead(BaseModel):
     created_count: int
 
 
+class ConsentStatus(str, Enum):
+    ACTIVE = "ACTIVE"
+    PAUSED = "PAUSED"
+    WITHDRAWN = "WITHDRAWN"
+
+
+class ConsentUpdate(BaseModel):
+    status: ConsentStatus
+    reason: str = Field(min_length=3, max_length=300)
+    changed_at: Optional[datetime] = None
+
+    _validate_changed_at = field_validator("changed_at")(_require_optional_timezone)
+
+
+class ConsentHistoryRead(BaseModel):
+    consent_id: str
+    resident_id: str
+    status: ConsentStatus
+    scope: str
+    reason: str
+    changed_by: str
+    changed_at: datetime
+
+
+class ConsentRead(BaseModel):
+    resident_id: str
+    status: ConsentStatus
+    scope: str
+    reason: str
+    changed_by: str
+    changed_at: datetime
+    collection_enabled: bool
+    history: List[ConsentHistoryRead] = Field(default_factory=list)
+
+
 class IncidentActivityRead(BaseModel):
     incident: IncidentRead
     responses: List[IncidentResponseHistoryRead]
