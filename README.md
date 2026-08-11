@@ -114,6 +114,7 @@ curl "http://127.0.0.1:8000/residents/resident-001/status?at=2026-08-10T12:00:00
 | `GET` | `/events` | 실시간 이벤트 피드 조회 |
 | `GET` | `/residents/{id}/events` | 최근 생활 이벤트 조회 |
 | `GET` | `/residents/{id}/status` | 현재 위험 상태 조회 |
+| `GET` | `/residents/{id}/pattern` | 개인별 생활 패턴 기준선과 편차 조회 |
 | `POST` | `/residents/{id}/away` | 외출 일정 등록 |
 | `POST` | `/residents/{id}/evaluations` | 위험 평가 및 확인 사건 생성 |
 | `GET` | `/incidents` | 사건 목록과 상태별 필터 조회 |
@@ -142,6 +143,7 @@ npm run dev
 - 연결 기기 상태와 보호자 연락망
 - 사회복지사 확인 업무 수락
 - AI 스피커 확인부터 보호자·담당자 알림까지 사건 워크플로 시연
+- 대상자별 평소 활동 시간·신호 간격·현재 편차 인사이트
 - 가상 실시간 이벤트 피드와 최근 60초 수신량
 - 일상·주의·긴급 시나리오 전환 및 수신 일시정지
 
@@ -185,6 +187,7 @@ npm run dev
 │   │   ├── app.py              # FastAPI 엔드포인트
 │   │   └── schemas.py          # 요청·응답 스키마
 │   ├── models.py               # 이벤트·판정 모델
+│   ├── patterns.py             # 개인별 생활 패턴 기준선 분석
 │   ├── repository.py           # SQLite 저장소
 │   ├── risk.py                 # 규칙 기반 위험 판정
 │   ├── simulator.py            # 재현 가능한 가상 이벤트 시나리오
@@ -212,6 +215,7 @@ npm run dev
 - [x] 사회복지사용 모니터링 대시보드
 - [x] AI 스피커 응답 시뮬레이션
 - [x] 알림 기록·자동 승계 워크플로
-- [ ] 개인별 생활 패턴 보조 모델
+- [x] 개인별 생활 패턴 보조 모델
+- [ ] 인증·권한과 담당 권역 분리
 
 상세 기획은 [SERVICE_PLAN.md](./SERVICE_PLAN.md)에서 확인할 수 있습니다.

@@ -139,6 +139,45 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(incidents.json()["count"], 1)
         self.assertEqual(incidents.json()["incidents"][0]["incident_id"], incident_id)
 
+    def test_resident_pattern_returns_personal_baseline(self) -> None:
+        for day in range(1, 8):
+            for hour in (8, 10, 12):
+                occurred_at = (NOW - timedelta(days=day)).replace(
+                    hour=hour, minute=0
+                )
+                response = self.client.post(
+                    "/events",
+                    json={
+                        "event_id": f"pattern-{day}-{hour}",
+                        "resident_id": "resident-001",
+                        "device_id": "motion-pattern-01",
+                        "event_type": "MOTION_DETECTED",
+                        "occurred_at": occurred_at.isoformat(),
+                        "device_health": "NORMAL",
+                    },
+                )
+                self.assertEqual(response.status_code, 202)
+        self.client.post(
+            "/events",
+            json={
+                "event_id": "pattern-today",
+                "resident_id": "resident-001",
+                "device_id": "motion-pattern-01",
+                "event_type": "MOTION_DETECTED",
+                "occurred_at": NOW.replace(hour=9, minute=0).isoformat(),
+                "device_health": "NORMAL",
+            },
+        )
+
+        response = self.client.get(
+            "/residents/resident-001/pattern", params={"at": NOW.isoformat()}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["confidence"], "MEDIUM")
+        self.assertEqual(response.json()["typical_first_activity"], "08:00")
+        self.assertEqual(response.json()["personalized_observe_after_minutes"], 240)
+
     def test_unknown_resident_returns_not_found(self) -> None:
         response = self.client.get("/residents/unknown/status")
 

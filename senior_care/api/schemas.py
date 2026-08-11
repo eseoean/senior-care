@@ -7,6 +7,7 @@ from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from senior_care.models import DeviceHealth, EventType, RiskStatus
+from senior_care.patterns import PatternConfidence, PatternStatus
 
 
 def _require_timezone(value: datetime) -> datetime:
@@ -48,6 +49,22 @@ class StatusRead(BaseModel):
     next_action: str
     last_activity_at: Optional[datetime]
     inactive_minutes: Optional[int]
+    evaluated_at: datetime
+
+
+class PatternRead(BaseModel):
+    resident_id: str
+    status: PatternStatus
+    confidence: PatternConfidence
+    sample_days: int
+    typical_first_activity: Optional[str]
+    typical_last_activity: Optional[str]
+    median_daily_signals: Optional[int]
+    typical_gap_minutes: Optional[int]
+    personalized_observe_after_minutes: Optional[int]
+    current_inactive_minutes: Optional[int]
+    deviation_minutes: Optional[int]
+    insight: str
     evaluated_at: datetime
 
 

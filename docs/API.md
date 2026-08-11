@@ -89,6 +89,30 @@ curl "http://127.0.0.1:8000/events?limit=20"
 
 최근 이벤트를 발생 시각 역순으로 반환합니다. `limit`은 1~500이며 기본값은 100입니다.
 
+### `GET /residents/{resident_id}/pattern`
+
+현재 날짜를 제외한 과거 생활 신호를 날짜별로 묶어 개인별 기준선을 계산합니다. 최소 3일의 데이터가 필요하며, 7일 이상이면 중간, 14일 이상이면 높은 신뢰도로 표시합니다.
+
+```json
+{
+  "resident_id": "resident-001",
+  "status": "DEVIATION",
+  "confidence": "MEDIUM",
+  "sample_days": 7,
+  "typical_first_activity": "08:00",
+  "typical_last_activity": "21:10",
+  "median_daily_signals": 18,
+  "typical_gap_minutes": 65,
+  "personalized_observe_after_minutes": 130,
+  "current_inactive_minutes": 210,
+  "deviation_minutes": 80,
+  "insight": "평소 활동 간격 기준보다 80분 늦어 추가 관찰이 필요합니다.",
+  "evaluated_at": "2026-08-10T12:00:00+09:00"
+}
+```
+
+개인화 관찰 기준은 과거 신호 간격 중앙값의 2배를 사용하되 90~240분 범위로 제한합니다. 이 값은 설명 가능한 보조 지표이며, 기존 4시간 안전 확인 기준이나 담당자의 판단을 자동으로 대체하지 않습니다.
+
 ## 외출 등록
 
 ### `POST /residents/{resident_id}/away`

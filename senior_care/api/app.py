@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from senior_care.models import Event, RiskStatus
+from senior_care.patterns import analyze_pattern
 from senior_care.repository import DuplicateEventError, SQLiteRepository
 from senior_care.risk import assess_risk
 
@@ -25,6 +26,7 @@ from .schemas import (
     IncidentResponseCreate,
     IncidentResponseRead,
     LiveEventsRead,
+    PatternRead,
     ResidentEventsRead,
     SpeakerCheckCreate,
     SpeakerCheckRead,
@@ -122,6 +124,25 @@ def create_app(database_path: Path = Path("data/senior_care.db")) -> FastAPI:
         _require_resident(repository, resident_id)
         evaluated_at = _evaluation_time(at)
         return _status_read(repository, resident_id, evaluated_at)
+
+    @application.get(
+        "/residents/{resident_id}/pattern",
+        response_model=PatternRead,
+    )
+    def resident_pattern(
+        resident_id: str,
+        request: Request,
+        at: Optional[datetime] = None,
+    ) -> PatternRead:
+        repository = _repository(request)
+        _require_resident(repository, resident_id)
+        evaluated_at = _evaluation_time(at)
+        baseline = analyze_pattern(repository.domain_events(resident_id), evaluated_at)
+        return PatternRead(
+            resident_id=resident_id,
+            evaluated_at=evaluated_at,
+            **baseline.to_dict(),
+        )
 
     @application.post(
         "/residents/{resident_id}/away",
