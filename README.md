@@ -17,6 +17,13 @@
 
 > 이 프로젝트는 의료기기나 실제 긴급신고 시스템이 아닌 학습·포트폴리오용 프로토타입입니다.
 
+## 포트폴리오 바로가기
+
+- [포트폴리오 케이스 스터디](./PORTFOLIO.md) — 문제 정의, 역할, 의사결정, 결과와 회고
+- [시스템 아키텍처](./docs/ARCHITECTURE.md) — 구성요소, 데이터 흐름, 저장 구조와 보안 경계
+- [5분 시연 가이드](./docs/DEMO_GUIDE.md) — 발표 순서, 설명 예시와 예상 질문
+- [배포된 대시보드](https://ansimgyeol-senior-care.rookies13-hsc.chatgpt.site/) — 가상 데이터 기반 인터랙티브 데모
+
 ## 동작 흐름
 
 ```mermaid
@@ -208,7 +215,12 @@ npm run dev
 ```text
 .
 ├── README.md
+├── PORTFOLIO.md                # 포트폴리오 케이스 스터디
 ├── SERVICE_PLAN.md             # 전체 서비스 기획서
+├── docs/
+│   ├── API.md                  # API 사용 예시
+│   ├── ARCHITECTURE.md         # 시스템·데이터 아키텍처
+│   └── DEMO_GUIDE.md           # 5분 발표·시연 흐름
 ├── dashboard/                  # 사회복지사용 React 대시보드
 ├── pyproject.toml
 ├── senior_care/
